@@ -1,0 +1,317 @@
+/**
+ * 自有 LLM 配置面板：供应商切换（选择即保存）、关闭思考预设、参数编辑与配置测试。
+ * 通过 Violentmonkey 菜单打开；所有配置只写 localStorage，不上传。
+ */
+import {
+  listProviders, getActiveId, switchProvider, upsertProvider, removeProvider,
+  setGlobal, readConfig, testConfig, parseExtraBody,
+  THINK_OFF_PRESETS, DEFAULT_EXTRA_BODY
+} from './myLLM'
+
+const html = `
+  <style>
+  #sczh-llm-panel {
+    position: fixed; top: 20px; right: 20px; width: 400px; max-height: 86vh;
+    overflow-y: auto; z-index: 2147483647;
+    background: #fff; color: #24262d; border: 1px solid #e2e4ea;
+    border-radius: 12px; box-shadow: 0 10px 36px rgba(0,0,0,.24);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 13px; line-height: 1.6;
+  }
+  #sczh-llm-panel.hide { display: none; }
+  .sczh-llm-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 16px; background: #f6f7fb; border-bottom: 1px solid #e2e4ea;
+    font-weight: 600; font-size: 14px;
+  }
+  .sczh-llm-close { cursor: pointer; font-size: 20px; line-height: 1; color: #8a8f9c; }
+  .sczh-llm-close:hover { color: #d9534f; }
+  .sczh-llm-body { padding: 12px 16px 16px; }
+  .sczh-llm-row { margin-bottom: 10px; }
+  .sczh-llm-row > label { display: block; margin-bottom: 4px; color: #5b6070; font-size: 12px; }
+  #sczh-llm-panel select,
+  #sczh-llm-panel input[type="number"],
+  #sczh-llm-panel textarea {
+    width: 100%; box-sizing: border-box; border: 1px solid #d7dae3;
+    border-radius: 6px; padding: 6px 8px; background: #fff; color: #24262d;
+    font-family: inherit; font-size: 13px;
+  }
+  #sczh-llm-panel textarea { resize: vertical; }
+  .sczh-llm-btns { display: flex; gap: 6px; }
+  .sczh-llm-btns button {
+    flex: 1; padding: 6px 4px; border: 1px solid #d7dae3; border-radius: 6px;
+    background: #f8f9fc; color: #3b3f4a; font-family: inherit; font-size: 12px;
+    cursor: pointer;
+  }
+  .sczh-llm-btns button:hover { background: #eef1f8; }
+  #sczh-llm-test {
+    width: 100%; padding: 9px; border: none; border-radius: 6px;
+    background: #4a7cf7; color: #fff; font-family: inherit; font-size: 13px;
+    font-weight: 600; cursor: pointer;
+  }
+  #sczh-llm-test:hover { background: #3a68d8; }
+  #sczh-llm-test:disabled { background: #9fb4e8; cursor: wait; }
+  .sczh-llm-checks label {
+    display: flex; align-items: center; gap: 6px;
+    margin-bottom: 4px; color: #3b3f4a; font-size: 12px;
+  }
+  .sczh-llm-result {
+    margin-top: 12px; padding: 10px 12px; border-radius: 6px;
+    white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.6;
+    display: none;
+  }
+  .sczh-llm-result.show { display: block; }
+  .sczh-llm-result.ok { background: #eaf7ee; color: #1f6b37; border: 1px solid #bfe3cb; }
+  .sczh-llm-result.error { background: #fdeceb; color: #a6312b; border: 1px solid #f2c1bd; }
+  .sczh-llm-result.info { background: #eef2fb; color: #34518f; border: 1px solid #cdd9f2; }
+  .sczh-llm-current { color: #7a8090; font-size: 11px; margin: -4px 0 10px; word-break: break-all; }
+  .sczh-llm-tip { color: #8a8f9c; font-size: 11px; margin-top: 10px; }
+  </style>
+  <div id="sczh-llm-panel" class="hide">
+    <div class="sczh-llm-head">自有 LLM 配置 <span id="sczh-llm-close" class="sczh-llm-close" title="关闭">&times;</span></div>
+    <div class="sczh-llm-body">
+      <div class="sczh-llm-row">
+        <label for="sczh-llm-provider">当前供应商（选择即保存）</label>
+        <select id="sczh-llm-provider"></select>
+      </div>
+      <div class="sczh-llm-row sczh-llm-btns">
+        <button id="sczh-llm-add" type="button">新增供应商</button>
+        <button id="sczh-llm-edit" type="button">编辑当前</button>
+        <button id="sczh-llm-del" type="button">删除当前</button>
+      </div>
+      <div id="sczh-llm-current" class="sczh-llm-current"></div>
+      <div class="sczh-llm-row">
+        <label for="sczh-llm-preset">接口预设（默认 OpenAI 兼容）</label>
+        <select id="sczh-llm-preset"></select>
+      </div>
+      <div class="sczh-llm-row">
+        <label for="sczh-llm-extra">额外请求参数（JSON，保存于当前供应商）</label>
+        <textarea id="sczh-llm-extra" rows="2" spellcheck="false"></textarea>
+      </div>
+      <div class="sczh-llm-row">
+        <label for="sczh-llm-temp">temperature</label>
+        <input id="sczh-llm-temp" type="number" min="0" max="2" step="0.1">
+      </div>
+      <div class="sczh-llm-row sczh-llm-checks">
+        <label><input id="sczh-llm-enabled" type="checkbox"> 启用自有 LLM</label>
+        <label><input id="sczh-llm-skip" type="checkbox"> 跳过彩云，直接用自有 LLM</label>
+      </div>
+      <div class="sczh-llm-row">
+        <button id="sczh-llm-test" type="button">测试配置</button>
+      </div>
+      <div id="sczh-llm-result" class="sczh-llm-result"></div>
+      <div class="sczh-llm-tip">默认仅发送 OpenAI 标准字段；若模型仍在深度思考，再选择对应厂商的关闭开关。配置保存在本机，切换供应商后立即生效。</div>
+    </div>
+  </div>
+  `
+
+let inserted = false
+let panel = null
+
+const $ = (id) => document.getElementById(id)
+
+const showResult = (res, kind) => {
+  const el = $('sczh-llm-result')
+  const tag = kind === 'info' ? '提示' : (res.ok ? '成功' : '失败')
+  const lines = [`[${tag}] ${res.title}`]
+  if (res.detail) lines.push(res.detail)
+  if (res.hint) lines.push(`建议：${res.hint}`)
+  if (!res.ok && typeof res.elapsed === 'number') lines.push(`耗时：${res.elapsed}ms`)
+  el.textContent = lines.join('\n')
+  el.className = `sczh-llm-result show ${kind || (res.ok ? 'ok' : 'error')}`
+}
+
+const render = () => {
+  const c = readConfig()
+  const providers = listProviders()
+
+  const sel = $('sczh-llm-provider')
+  sel.innerHTML = ''
+  providers.forEach(p => {
+    const opt = document.createElement('option')
+    opt.value = p.id
+    opt.textContent = p.name
+    sel.appendChild(opt)
+  })
+  sel.value = getActiveId()
+
+  const preset = $('sczh-llm-preset')
+  preset.innerHTML = ''
+  THINK_OFF_PRESETS.forEach((p, index) => {
+    const opt = document.createElement('option')
+    opt.value = String(index)
+    opt.textContent = p.label
+    preset.appendChild(opt)
+  })
+  const custom = document.createElement('option')
+  custom.value = 'custom'
+  custom.textContent = '自定义（直接编辑下方 JSON）'
+  preset.appendChild(custom)
+  const matched = THINK_OFF_PRESETS.findIndex(p => p.value === c.extraBody)
+  preset.value = matched > -1 ? String(matched) : 'custom'
+
+  $('sczh-llm-extra').value = c.extraBody || DEFAULT_EXTRA_BODY
+  $('sczh-llm-temp').value = String(c.temperature)
+  $('sczh-llm-enabled').checked = !!c.enabled
+  $('sczh-llm-skip').checked = !!c.skipCaiyun
+  $('sczh-llm-current').textContent = `当前：${c.baseUrl} · ${c.model}`
+}
+
+const promptProvider = (existing) => {
+  const name = prompt('供应商名称', existing ? existing.name : '新供应商')
+  if (name === null) return null
+  const baseUrl = prompt('BaseURL（OpenAI 兼容，末尾不要带斜杠）',
+    existing ? existing.baseUrl : 'https://api.openai.com/v1')
+  if (baseUrl === null) return null
+  const apiKey = prompt('API Key（留空 = 由后端代理持有密钥）', existing ? existing.apiKey : '')
+  if (apiKey === null) return null
+  const model = prompt('模型名', existing ? existing.model : 'gpt-4o-mini')
+  if (model === null) return null
+  const data = {
+    name: name.trim() || '未命名',
+    baseUrl: baseUrl.trim().replace(/\/$/, ''),
+    apiKey: apiKey.trim(),
+    model: model.trim(),
+    extraBody: existing ? existing.extraBody : DEFAULT_EXTRA_BODY
+  }
+  if (existing) data.id = existing.id
+  return data
+}
+
+const saveExtra = (value) => {
+  const c = readConfig()
+  const parsed = parseExtraBody(value)
+  if (parsed.error) {
+    showResult({ ok: false, title: '额外参数未保存', detail: parsed.error, hint: '修正 JSON 后重新编辑' }, 'error')
+    return false
+  }
+  upsertProvider({ id: c.providerId, extraBody: value })
+  const desc = value === '{}' ? '仅发送 OpenAI 标准字段（不注入厂商私有开关）' : `接口额外参数：${value}`
+  showResult({ ok: true, title: '已保存', detail: `「${c.name}」${desc}` }, 'info')
+  return true
+}
+
+const runTest = async () => {
+  const btn = $('sczh-llm-test')
+  btn.disabled = true
+  btn.textContent = '测试中…'
+  showResult({ ok: true, title: '测试中', detail: '正在使用当前供应商发起一次真实翻译请求…' }, 'info')
+  try {
+    const res = await testConfig()
+    showResult(res, res.ok ? 'ok' : 'error')
+  } catch (e) {
+    showResult({
+      ok: false,
+      title: '测试流程异常',
+      detail: e && e.message ? e.message : String(e),
+      hint: '查看控制台完整堆栈'
+    }, 'error')
+  } finally {
+    btn.disabled = false
+    btn.textContent = '测试配置'
+  }
+}
+
+const bind = () => {
+  $('sczh-llm-close').addEventListener('click', () => panel.classList.add('hide'))
+
+  $('sczh-llm-provider').addEventListener('change', (e) => {
+    if (!switchProvider(e.target.value)) return
+    render()
+    const c = readConfig()
+    showResult({
+      ok: true,
+      title: '已切换供应商',
+      detail: `当前：${c.name} · ${c.model}\n选择已保存到本机，立即生效。`
+    }, 'info')
+  })
+
+  $('sczh-llm-add').addEventListener('click', () => {
+    const data = promptProvider(null)
+    if (!data) return
+    const item = upsertProvider(data)
+    switchProvider(item.id)
+    render()
+    showResult({ ok: true, title: '已新增供应商', detail: `「${item.name}」已保存并设为当前。` }, 'info')
+  })
+
+  $('sczh-llm-edit').addEventListener('click', () => {
+    const id = getActiveId()
+    const current = listProviders().find(p => p.id === id)
+    if (!current) return
+    const data = promptProvider(current)
+    if (!data) return
+    upsertProvider(data)
+    render()
+    showResult({ ok: true, title: '已保存', detail: `「${data.name}」的配置已更新。` }, 'info')
+  })
+
+  $('sczh-llm-del').addEventListener('click', () => {
+    const id = getActiveId()
+    const current = listProviders().find(p => p.id === id)
+    if (!current) return
+    if (!confirm(`确认删除供应商「${current.name}」？`)) return
+    if (!removeProvider(id)) {
+      showResult({ ok: false, title: '无法删除', detail: '至少需要保留一个供应商。' }, 'error')
+      return
+    }
+    render()
+    showResult({ ok: true, title: '已删除', detail: '已自动切换到剩余的供应商。' }, 'info')
+  })
+
+  $('sczh-llm-preset').addEventListener('change', (e) => {
+    if (e.target.value === 'custom') return
+    const preset = THINK_OFF_PRESETS[Number(e.target.value)]
+    if (!preset) return
+    $('sczh-llm-extra').value = preset.value
+    saveExtra(preset.value)
+  })
+
+  $('sczh-llm-extra').addEventListener('change', (e) => saveExtra(e.target.value.trim()))
+
+  $('sczh-llm-temp').addEventListener('change', (e) => {
+    const value = Number(e.target.value)
+    if (!isFinite(value) || value < 0 || value > 2) {
+      showResult({ ok: false, title: 'temperature 未保存', detail: '请输入 0 到 2 之间的数值。' }, 'error')
+      render()
+      return
+    }
+    setGlobal({ temperature: value })
+    showResult({ ok: true, title: '已保存', detail: `temperature = ${value}` }, 'info')
+  })
+
+  $('sczh-llm-enabled').addEventListener('change', (e) => {
+    setGlobal({ enabled: e.target.checked })
+    showResult({ ok: true, title: '已保存', detail: `自有 LLM：${e.target.checked ? '启用' : '停用'}` }, 'info')
+  })
+
+  $('sczh-llm-skip').addEventListener('change', (e) => {
+    setGlobal({ skipCaiyun: e.target.checked })
+    showResult({
+      ok: true,
+      title: '已保存',
+      detail: e.target.checked ? '已跳过彩云，自有 LLM 作为第三层。' : '保留彩云，自有 LLM 仅作兜底。'
+    }, 'info')
+  })
+
+  $('sczh-llm-test').addEventListener('click', runTest)
+}
+
+const insert = () => {
+  const host = document.body || document.documentElement
+  host.insertAdjacentHTML('beforeend', html)
+  panel = $('sczh-llm-panel')
+  bind()
+  inserted = true
+}
+
+/** @param {{autoTest?: boolean}} options 打开面板；autoTest=true 时自动发起测试 */
+const openLLMPanel = (options = {}) => {
+  if (!inserted) insert()
+  panel.classList.remove('hide')
+  render()
+  if (options.autoTest) runTest()
+}
+
+export { openLLMPanel, runTest }
+export default openLLMPanel
