@@ -3,7 +3,7 @@ import isBoolean from 'lodash/isBoolean'
 import isPlainObject from 'lodash/isPlainObject'
 import { version } from '../package.json'
 import autoResize from './utils/autoResize'
-import { setupLLMConfig } from './utils/myLLM'
+import openLLMPanel from './utils/llmPanel'
 
 const PREVIEW_COUNT = 5
 
@@ -132,9 +132,15 @@ const menuCommand = {
     }
   },
   llm: {
-    id: 0, title: '设置自有 LLM（Key 仅存本机）',
+    id: 0, title: '自有 LLM 设置（供应商 / 参数）',
     callback: () => {
-      setupLLMConfig()
+      openLLMPanel()
+    }
+  },
+  llmTest: {
+    id: 0, title: '测试当前 LLM 配置',
+    callback: () => {
+      openLLMPanel({ autoTest: true })
     }
   },
   update: {
@@ -179,7 +185,7 @@ const setGMMenuCommand = (type) => {
 
 const setAllGMMenuCommand = () => {
   if (!GM_registerMenuCommand || !GM_unregisterMenuCommand) return
-  const menuCommandList = ['update', 'bgm', 'story', 'origin', 'auto', 'transCover', 'dev', 'resize', 'llm']
+  const menuCommandList = ['update', 'bgm', 'story', 'origin', 'auto', 'transCover', 'dev', 'resize', 'llm', 'llmTest']
   menuCommandList.forEach(type => {
     setGMMenuCommand(type)
   })
