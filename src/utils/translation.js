@@ -85,22 +85,46 @@ const caiyunTrans = async (source) => {
   }
 }
 
+/** 按 UTF-8 字节数把句子分批，避免单批超出模型上下文或代理限制 */
+const splitByBytes = (lines, limit = 3000) => {
+  const batches = []
+  let batch = []
+  let bytes = 0
+  lines.forEach(line => {
+    const size = new Blob([line]).size
+    if (batch.length && bytes + size > limit) {
+      batches.push(batch)
+      batch = []
+      bytes = 0
+    }
+    batch.push(line)
+    bytes += size
+  })
+  if (batch.length) batches.push(batch)
+  return batches
+}
+
 /**
- * 自有 LLM 兜底层：与 caiyunTrans 共用同一套合并/切分/换行重组管线，
- * 保证译文条数与原文逐句对齐。任何一批返回空或格式不符，整段放弃兜底。
+ * 自有 LLM 兜底层。
+ *
+ * 旧实现复用 caiyunTrans 的 joinText/splitText/joinBr「按行」管线：句子内部
+ * 换行被当成元素分隔符拆开，与 SYSTEM_PROMPT「每个元素是一句完整台词」矛盾。
+ * 含换行的剧情里模型容易合并/丢行，导致译文条数与原文不对齐，表现为偶发失败。
+ * 现在以「句」为单位直接交给 callLLM，长度天然对齐；串行请求可避免多批
+ * 并发触发自建代理 / LLM 服务的限流（429）。
  */
 const llmTrans = async (source) => {
   try {
-    const [query, br] = joinText(source)
-    const textArr = splitText(query)
-    const results = await Promise.all(textArr.map(part => callLLM(part.split('\n'))))
-    if (!results.length || results.some(list => !list.length)) return []
-    const list = results.reduce((a, b) => a.concat(b), [])
-    const transArr = []
-    joinBr(list, br, transArr)
-    return transArr
+    const batches = splitByBytes(source)
+    const trans = []
+    for (const batch of batches) {
+      const list = await callLLM(batch)
+      if (list.length !== batch.length) return []
+      trans.push(...list)
+    }
+    return trans.length === source.length ? trans : []
   } catch (e) {
-    log(e)
+    console.warn('[sczh][LLM] 翻译流程异常', e)
     return []
   }
 }
@@ -187,9 +211,9 @@ const autoTrans = async (data, name, printText, skip = false) => {
         const llm = readConfig()
 
         if (llm.enabled && llm.skipCaiyun) {
-          // 第三层直接换成自有大模型（跳过彩云）；失败重试 1 次
+          // 第三层直接换成自有大模型（跳过彩云）；失败重试 1 次，等待 1.2s 规避限流
           transList = await retryOnce(
-            () => llmTrans(fixedTextList), isFull, '自有大模型'
+            () => llmTrans(fixedTextList), isFull, '自有大模型', 1200
           )
           if (isFull(transList)) {
             transHint = '这段剧情由自有大模型机翻'
@@ -209,7 +233,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
             transList = []
             if (llm.enabled) {
               const fallback = await retryOnce(
-                () => llmTrans(fixedTextList), isFull, '自有大模型（兜底）'
+                () => llmTrans(fixedTextList), isFull, '自有大模型（兜底）', 1200
               )
               if (isFull(fallback)) {
                 transList = fallback
