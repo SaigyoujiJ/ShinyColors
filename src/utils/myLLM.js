@@ -396,6 +396,20 @@ const sendChat = (c, lines) => withTimeout(request(`${c.baseUrl}/chat/completion
 /** 空串、纯空白、纯换行都视为空行：不送模型，原位保留，避免模型漏行或触发「译文为空」误判 */
 const isBlankLine = (line) => !String(line == null ? '' : line).trim()
 
+/**
+ * 自有 LLM 的整段结果能否写回。
+ * 空白或仅换行的原文不要求译文非空；其余每一句必须有去空白后非空的译文。
+ * 与 translation.js 里彩云用的 isFull 不同：isFull 会把这种原文空行整段判失败。
+ */
+const acceptsLlmResult = (list, source) => {
+  if (!Array.isArray(list) || !Array.isArray(source) || list.length !== source.length) return false
+  return source.every((src, i) => {
+    if (isBlankLine(src)) return true
+    const text = list[i]
+    return !!(text && String(text).trim())
+  })
+}
+
 const byteSize = (line) => {
   const text = String(line == null ? '' : line)
   try {
@@ -558,7 +572,8 @@ const callLLM = async (lines) => {
     emitLLMProgress({ phase: 'end', status: 'error', current: total, total, message: reason })
     return []
   }
-  emitLLMProgress({ phase: 'end', status: 'ok', current: total, total, message: `翻译完成，共 ${total} 批` })
+  // 不在这里发成功 end。外层还要决定是否写回，
+  // 提前报成功会让剧情按钮停在「完成」，随后的失败 end 被丢掉。
   return result
 }
 
@@ -652,6 +667,7 @@ export {
   readConfig, saveConfig, setupLLMConfig, callLLM, testConfig,
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider, setGlobal,
   parseExtraBody, THINK_OFF_PRESETS, DEFAULT_TEMPERATURE, DEFAULT_EXTRA_BODY,
-  BATCH_SIZE, MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress
+  BATCH_SIZE, MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress,
+  acceptsLlmResult
 }
 export default callLLM

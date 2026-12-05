@@ -207,11 +207,13 @@ const showStoryTool = (storyCache) => {
   }
   const renderTransProgress = (e) => {
     if (e.phase === 'end') {
-      // 批次层与整段层会连续发出两个 end；中间的重复事件不应重启闪烁动画
-      if (!sawActivity) return
+      const failed = e.status === 'error'
+      const showingDone = cont.classList.contains('trans-done')
+      // 重复的同结果 end 不重启动画。callLLM 若已报成功，外层随后丢弃译文时
+      // 必须改成失败，不能停在「完成」。
+      if (!sawActivity && !(failed && showingDone)) return
       sawActivity = false
       clearTimeout(restoreTimer)
-      const failed = e.status === 'error'
       cont.classList.remove('translating', 'retrying', 'trans-done', 'trans-error')
       // 连续两次 end（批次层与整段层）也要重新触发一次闪烁
       void cont.offsetWidth
