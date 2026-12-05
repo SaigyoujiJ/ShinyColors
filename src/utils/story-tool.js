@@ -3,6 +3,7 @@ import config, { saveConfig, PREVIEW_COUNT } from '../config'
 import { tryDownload } from './index'
 import CSV from 'papaparse/papaparse.min'
 import { getStoryMap } from '../store/story'
+import { onLLMProgress } from './myLLM'
 
 const html = `
   <style>
@@ -92,6 +93,64 @@ const html = `
   #sczh-story-tool.blur {
     opacity: 0.2;
   }
+  /* ---------- 机翻进度特效：只改 class / 文字 / CSS 变量，不影响拖动与展开 ---------- */
+  #sczh-story-tool::after {
+    content: '';
+    position: absolute;
+    left: 14%;
+    bottom: 12%;
+    width: var(--sczh-progress, 0%);
+    max-width: 72%;
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #ff6499, #9f66ec);
+    box-shadow: 0 0 6px rgba(255, 100, 153, 0.6);
+    opacity: 0;
+    transition: width 0.25s ease, opacity 0.2s ease;
+    pointer-events: none;
+  }
+  #sczh-story-tool.translating {
+    opacity: 1 !important;
+    animation: sczh-trans-pulse 1.3s ease-in-out infinite;
+  }
+  #sczh-story-tool.translating::after {
+    opacity: 1;
+  }
+  #sczh-story-tool.translating .text-sczh {
+    font-size: 26px;
+    letter-spacing: 1px;
+  }
+  #sczh-story-tool.retrying {
+    animation-name: sczh-trans-pulse-warn;
+  }
+  #sczh-story-tool.retrying::after {
+    background: linear-gradient(90deg, #f0ad4e, #d9534f);
+  }
+  #sczh-story-tool.trans-done,
+  #sczh-story-tool.trans-error {
+    opacity: 1 !important;
+    animation: sczh-trans-flash 0.6s ease;
+  }
+  #sczh-story-tool.trans-done {
+    box-shadow: 0 0 18px 6px rgba(104, 182, 49, 0.55);
+  }
+  #sczh-story-tool.trans-error {
+    box-shadow: 0 0 18px 6px rgba(217, 83, 79, 0.55);
+  }
+  #sczh-story-tool.trans-done .text-sczh { color: #68b631; }
+  #sczh-story-tool.trans-error .text-sczh { color: #d9534f; }
+  @keyframes sczh-trans-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 100, 153, 0.30); }
+    50% { box-shadow: 0 0 20px 8px rgba(255, 100, 153, 0.55); }
+  }
+  @keyframes sczh-trans-pulse-warn {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(240, 173, 78, 0.30); }
+    50% { box-shadow: 0 0 20px 8px rgba(240, 173, 78, 0.60); }
+  }
+  @keyframes sczh-trans-flash {
+    0% { filter: brightness(1.45); }
+    100% { filter: brightness(1); }
+  }
   .story-tool-btns label:hover {
     color: #f270b1;
   }
@@ -135,6 +194,53 @@ const showStoryTool = (storyCache) => {
   showToolFlag = true
   document.body.insertAdjacentHTML('beforeend', html)
   const cont = document.getElementById('sczh-story-tool')
+
+  /* ---------- 机翻进度：订阅批次事件，只改 class / 文字 / CSS 变量 ---------- */
+  const textEl = cont.querySelector('.text-sczh')
+  let restoreTimer
+  let sawActivity = false
+  const restoreToolFace = () => {
+    cont.classList.remove('translating', 'retrying', 'trans-done', 'trans-error')
+    cont.style.setProperty('--sczh-progress', '0%')
+    cont.removeAttribute('title')
+    if (textEl) textEl.textContent = '剧情'
+  }
+  const renderTransProgress = (e) => {
+    if (e.phase === 'end') {
+      const failed = e.status === 'error'
+      const showingDone = cont.classList.contains('trans-done')
+      // 重复的同结果 end 不重启动画。callLLM 若已报成功，外层随后丢弃译文时
+      // 必须改成失败，不能停在「完成」。
+      if (!sawActivity && !(failed && showingDone)) return
+      sawActivity = false
+      clearTimeout(restoreTimer)
+      cont.classList.remove('translating', 'retrying', 'trans-done', 'trans-error')
+      // 连续两次 end（批次层与整段层）也要重新触发一次闪烁
+      void cont.offsetWidth
+      cont.classList.add(failed ? 'trans-error' : 'trans-done')
+      cont.style.setProperty('--sczh-progress', failed ? '0%' : '100%')
+      if (textEl) textEl.textContent = failed ? '失败' : '完成'
+      cont.title = e.message || ''
+      restoreTimer = setTimeout(restoreToolFace, 1800)
+      return
+    }
+    sawActivity = true
+    clearTimeout(restoreTimer)
+    cont.classList.remove('trans-done', 'trans-error')
+    cont.classList.add('translating')
+    cont.classList.toggle('retrying', e.status === 'retry')
+    const total = Number(e.total) || 0
+    const current = Math.max(0, Number(e.current) || 0)
+    const percent = total > 0 ? Math.min(100, Math.round(current / total * 100)) : 0
+    cont.style.setProperty('--sczh-progress', `${percent}%`)
+    if (textEl) {
+      textEl.textContent = total > 0
+        ? `${Math.min(current + 1, total)}/${total}${e.status === 'retry' ? '·重试' : ''}`
+        : '翻译'
+    }
+    cont.title = e.message || ''
+  }
+  onLLMProgress(renderTransProgress)
 
   let scale = 1
   let expanded = false
