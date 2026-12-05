@@ -6,7 +6,7 @@ import getTypeTextMap from '../store/typeText'
 import config from '../config'
 import caiyunApi from './caiyun'
 import showAiTransHint from '../utils/aiTransHint'
-import { readConfig, callLLM, emitLLMProgress } from './myLLM'
+import { readConfig, callLLM, emitLLMProgress, acceptsLlmResult } from './myLLM'
 import retryOnce from './retry'
 
 const joinBr = (list, br, transArr) => {
@@ -91,9 +91,9 @@ const caiyunTrans = async (source) => {
  * 旧实现复用 caiyunTrans 的 joinText/splitText/joinBr「按行」管线：句子内部
  * 换行被当成元素分隔符拆开，与 SYSTEM_PROMPT「每个元素是一句完整台词」矛盾。
  * 现在改为以「句」为单位整体交给 callLLM，由 callLLM 内部按每批最多 15 行切批、
- * 串行请求、逐批校验长度并按原顺序合并；这里只做最终行数复核，保持
- * isFull 的调用契约不变；失败批的重试由 callLLM 内部逐批完成，这里不再整段重跑。
- * 批次级错误与进度由 callLLM 输出到控制台与进度总线。
+ * 串行请求、逐批校验长度并按原顺序合并。空白或仅换行的原文原位保留，
+ * 不因这些空行否决其余译文；失败批的重试由 callLLM 内部逐批完成，这里不再整段重跑。
+ * 批次级错误与进度由 callLLM 输出到控制台与进度总线。最终成功/失败由本层写回结果决定。
  */
 const llmTrans = async (source) => {
   try {
@@ -214,7 +214,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
             // 第三层直接换成自有大模型：失败的批已在 callLLM 内单独重试 1 次，
             // 这里不再整段重跑，避免重复请求已成功的批
             transList = await llmTrans(fixedTextList)
-            if (isFull(transList)) {
+            if (acceptsLlmResult(transList, fixedTextList)) {
               transHint = '这段剧情由自有大模型机翻'
             } else {
               transList = []
@@ -232,7 +232,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
               transList = []
               if (llm.enabled) {
                 const fallback = await llmTrans(fixedTextList)
-                if (isFull(fallback)) {
+                if (acceptsLlmResult(fallback, fixedTextList)) {
                   transList = fallback
                   transHint = '这段剧情由自有大模型机翻（彩云小译失败）'
                 } else {
