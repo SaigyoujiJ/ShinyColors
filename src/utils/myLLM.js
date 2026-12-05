@@ -7,14 +7,23 @@
  * - apiKey 可以留空：此时请求发给你自己的后端代理，由后端持有密钥，更安全。
  * - 默认走 OpenAI 兼容协议，只发标准字段；各厂商的「关闭思考」开关按需选预设，按供应商保存。
  * - temperature 全局默认 0.7。
- * - 每次调用必须返回与输入等长、顺序一一对应的数组，否则整批视为失败并放弃兜底。
+ * - 整段台词按每批最多 15 行串行请求，逐批校验后按原顺序合并；
+ *   失败的批单独重试 1 次，不重跑已成功的批。
+ * - 分批进度通过事件总线发布，由剧情提取悬浮按钮订阅展示。
  */
 import request from './request'
+import retryOnce from './retry'
 
 const STORE_KEY = 'sczh:llm'
 const TAG = '[sczh][LLM]'
 const REQUEST_TIMEOUT = 60 * 1000
 const DEFAULT_TEMPERATURE = 0.7
+/** 本地模型关闭思考模式后单批行数过多容易合并/漏行，按行切批可保证长度对齐 */
+const BATCH_SIZE = 15
+/** 保留原有单批体积保护，按 UTF-8 字节计 */
+const MAX_BATCH_BYTES = 3000
+/** 失败批重试前的等待，规避自建代理 / LLM 服务的限流（429） */
+const BATCH_RETRY_DELAY = 1200
 // OpenAI 兼容接口只保证 model / temperature / messages 等标准字段；
 // thinking 开关都是各厂商扩展，默认一律不发送，避免严格实现直接返回 400。
 const DEFAULT_EXTRA_BODY = '{}'
@@ -39,6 +48,33 @@ const SYSTEM_PROMPT = [
 ].join('\n')
 
 const warn = (...args) => console.warn(TAG, ...args)
+
+/**
+ * 翻译进度事件总线。
+ * phase: start（整段开始）| progress（批次进度）| end（整段结束）
+ * status: running | retry | ok | error
+ * 发布方不依赖任何 DOM；没有订阅者时事件自然丢弃。
+ */
+const progressListeners = new Set()
+
+const onLLMProgress = (fn) => {
+  if (typeof fn !== 'function') return () => {}
+  progressListeners.add(fn)
+  return () => progressListeners.delete(fn)
+}
+
+const emitLLMProgress = (detail) => {
+  const payload = Object.assign({
+    phase: 'progress', status: 'running', current: 0, total: 0, message: ''
+  }, detail || {})
+  progressListeners.forEach(fn => {
+    try {
+      fn(payload)
+    } catch (e) {
+      warn('进度回调异常：', e && e.message ? e.message : e)
+    }
+  })
+}
 
 const makeId = () => `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
 
@@ -357,10 +393,113 @@ const sendChat = (c, lines) => withTimeout(request(`${c.baseUrl}/chat/completion
   data: JSON.stringify(buildRequestData(c, lines))
 }), REQUEST_TIMEOUT, 'chat/completions')
 
+/** 空串、纯空白、纯换行都视为空行：不送模型，原位保留，避免模型漏行或触发「译文为空」误判 */
+const isBlankLine = (line) => !String(line == null ? '' : line).trim()
+
 /**
- * 翻译一批句子。
+ * 自有 LLM 的整段结果能否写回。
+ * 空白或仅换行的原文不要求译文非空；其余每一句必须有去空白后非空的译文。
+ * 与 translation.js 里彩云用的 isFull 不同：isFull 会把这种原文空行整段判失败。
+ */
+const acceptsLlmResult = (list, source) => {
+  if (!Array.isArray(list) || !Array.isArray(source) || list.length !== source.length) return false
+  return source.every((src, i) => {
+    if (isBlankLine(src)) return true
+    const text = list[i]
+    return !!(text && String(text).trim())
+  })
+}
+
+const byteSize = (line) => {
+  const text = String(line == null ? '' : line)
+  try {
+    return new Blob([text]).size
+  } catch (e) {
+    return text.length * 3
+  }
+}
+
+/**
+ * 以「句」为单位切批，每批最多 BATCH_SIZE 行，最后不足一批按实际行数处理。
+ * - 绝不按 \n 拆分元素：元素内部的换行只是台词内容，仍属于同一句。
+ * - 空行同样占批次行号（保证行边界与原文一致），但不进入发送列表，合并时按原始下标回填。
+ * - 单批字节数超过 MAX_BATCH_BYTES 时提前收批，保留原有的单批体积保护。
+ */
+const makeBatches = (lines, maxLines = BATCH_SIZE, maxBytes = MAX_BATCH_BYTES) => {
+  const batches = []
+  let current = []
+  let bytes = 0
+  const flush = () => {
+    if (!current.length) return
+    batches.push({
+      no: batches.length + 1,
+      start: current[0].index,
+      end: current[current.length - 1].index + 1,
+      size: current.length,
+      items: current.filter(entry => !isBlankLine(entry.line))
+    })
+    current = []
+    bytes = 0
+  }
+  lines.forEach((line, index) => {
+    const size = byteSize(line)
+    if (current.length && (current.length >= maxLines || bytes + size > maxBytes)) flush()
+    current.push({ index, line })
+    bytes += size
+  })
+  flush()
+  return batches
+}
+
+/** 统一的批次上下文，保证任何失败都能定位到具体批号与原文行范围 */
+const batchLabel = (batch, total) => {
+  const skipped = batch.size - batch.items.length
+  return `第 ${batch.no}/${total} 批（原文第 ${batch.start + 1}-${batch.end} 行，共 ${batch.size} 行，发送 ${batch.items.length} 行${skipped ? `，跳过 ${skipped} 个空行` : ''}）`
+}
+
+const failBatch = (batch, total, reason, output) => {
+  warn(`${batchLabel(batch, total)} 失败：${reason}${output ? `；输出片段：${output}` : ''}`)
+  return { ok: false, reason }
+}
+
+/**
+ * 单批请求 + 严格校验：返回等长译文数组或明确的失败原因。
+ * 不自动补齐、截断或重排，长度不符一律失败，避免内容丢失与顺序错乱。
+ * 元素内部的换行由 parseArray / escapeControlInStrings 还原，不参与行数统计。
+ */
+const callLLMBatch = async (c, lines, batch, total) => {
+  let res
+  try {
+    res = await sendChat(c, lines)
+  } catch (e) {
+    return failBatch(batch, total, `请求失败：${e && e.message ? e.message : e}`)
+  }
+  const text = pickContent(res)
+  if (!text) {
+    return failBatch(batch, total, '响应缺少 message.content', String(JSON.stringify(res) || '').slice(0, 300))
+  }
+  const arr = parseArray(text)
+  if (!Array.isArray(arr)) {
+    return failBatch(batch, total, '输出不是合法 JSON 数组', text.slice(0, 300))
+  }
+  if (arr.length !== lines.length) {
+    return failBatch(batch, total,
+      `数组长度不符：期望 ${lines.length}，实际 ${arr.length}（不补齐、不截断，元素内换行不参与行数统计）`,
+      text.slice(0, 300))
+  }
+  const result = arr.map(v => typeof v === 'string' ? v : '')
+  const emptyCount = result.filter(v => !v.trim()).length
+  if (emptyCount) {
+    return failBatch(batch, total, `${emptyCount} 条译文为空`, text.slice(0, 300))
+  }
+  return { ok: true, list: result }
+}
+
+/**
+ * 翻译整段台词：分批串行请求，逐批校验，按原始下标合并为完整译文。
+ * 失败的批由 retryOnce 单独重试 1 次，已成功的批不重跑。
  * @param {string[]} lines 逐句日文原文（元素内部可含换行）
- * @returns {Promise<string[]>} 等长译文数组；任何异常或格式不符返回 [] 并给出原因
+ * @returns {Promise<string[]>} 与输入等长、顺序一致的译文数组；任一批异常返回 []（控制台含批次级错误）
  */
 const callLLM = async (lines) => {
   const c = readConfig()
@@ -368,36 +507,73 @@ const callLLM = async (lines) => {
     warn('未启用或缺少 baseUrl，跳过')
     return []
   }
+  if (!Array.isArray(lines)) {
+    warn('输入必须是字符串数组，实际类型：', typeof lines)
+    return []
+  }
   if (!lines.length) return []
 
-  let res
-  try {
-    res = await sendChat(c, lines)
-  } catch (e) {
-    warn('请求失败：', e && e.message ? e.message : e)
-    return []
+  const source = lines.map(line => (typeof line === 'string' ? line : String(line == null ? '' : line)))
+  const batches = makeBatches(source)
+  const total = batches.length
+  // 先用原文铺底：空行原样保留，任何漏填的下标都会在末尾完整性自检中被发现
+  const result = source.slice()
+  emitLLMProgress({ phase: 'start', current: 0, total, message: `自有大模型翻译开始，共 ${total} 批` })
+
+  for (const batch of batches) {
+    // 整批都是空行：无需请求，原文已铺底，进度照常推进
+    if (!batch.items.length) {
+      emitLLMProgress({ current: batch.no, total, message: `第 ${batch.no}/${total} 批为空行，已跳过` })
+      continue
+    }
+    const sent = batch.items.map(item => item.line)
+    let attempt = 0
+    // 只重试当前批：整段重跑会重复请求已成功的批，也会放大限流风险
+    const outcome = await retryOnce(
+      () => {
+        attempt++
+        emitLLMProgress({
+          status: attempt > 1 ? 'retry' : 'running',
+          current: batch.no - 1,
+          total,
+          message: attempt > 1
+            ? `第 ${batch.no}/${total} 批重试中`
+            : `正在翻译第 ${batch.no}/${total} 批（${sent.length} 行）`
+        })
+        return callLLMBatch(c, sent, batch, total)
+      },
+      r => !!(r && r.ok),
+      `自有大模型 ${batchLabel(batch, total)}`,
+      BATCH_RETRY_DELAY
+    )
+    if (!outcome || !outcome.ok) {
+      const reason = (outcome && outcome.reason) || '重试后仍失败'
+      warn(`翻译中止：${batchLabel(batch, total)}，此前已处理 ${batch.no - 1} 批；不返回部分译文，避免内容缺失或错行。原因：${reason}`)
+      emitLLMProgress({ phase: 'end', status: 'error', current: batch.no - 1, total, message: `第 ${batch.no}/${total} 批失败：${reason}` })
+      return []
+    }
+    batch.items.forEach((item, i) => { result[item.index] = outcome.list[i] })
+    emitLLMProgress({ current: batch.no, total, message: `已完成 ${batch.no}/${total} 批` })
   }
 
-  const text = pickContent(res)
-  if (!text) {
-    warn('响应缺少 message.content：', String(JSON.stringify(res) || '').slice(0, 300))
+  if (result.length !== source.length || result.some(v => typeof v !== 'string')) {
+    const reason = `合并结果异常：期望 ${source.length} 行，实际 ${result.length} 行`
+    warn(reason, result)
+    emitLLMProgress({ phase: 'end', status: 'error', current: total, total, message: reason })
     return []
   }
-  const arr = parseArray(text)
-  if (!Array.isArray(arr)) {
-    warn('输出不是合法 JSON 数组：', text.slice(0, 300))
+  const emptyIdx = []
+  result.forEach((v, i) => {
+    if (!isBlankLine(source[i]) && !v.trim()) emptyIdx.push(i + 1)
+  })
+  if (emptyIdx.length) {
+    const reason = `合并后仍有 ${emptyIdx.length} 条译文为空（原文第 ${emptyIdx.slice(0, 10).join(', ')} 行）`
+    warn(reason)
+    emitLLMProgress({ phase: 'end', status: 'error', current: total, total, message: reason })
     return []
   }
-  if (arr.length !== lines.length) {
-    warn(`数组长度不符：期望 ${lines.length}，实际 ${arr.length}；输出`, text.slice(0, 300))
-    return []
-  }
-  const result = arr.map(v => typeof v === 'string' ? v : '')
-  const emptyCount = result.filter(v => !v.trim()).length
-  if (emptyCount) {
-    warn(`${emptyCount} 条译文为空：`, text.slice(0, 300))
-    return []
-  }
+  // 不在这里发成功 end。外层还要决定是否写回，
+  // 提前报成功会让剧情按钮停在「完成」，随后的失败 end 被丢掉。
   return result
 }
 
@@ -490,6 +666,8 @@ const testConfig = async () => {
 export {
   readConfig, saveConfig, setupLLMConfig, callLLM, testConfig,
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider, setGlobal,
-  parseExtraBody, THINK_OFF_PRESETS, DEFAULT_TEMPERATURE, DEFAULT_EXTRA_BODY
+  parseExtraBody, THINK_OFF_PRESETS, DEFAULT_TEMPERATURE, DEFAULT_EXTRA_BODY,
+  BATCH_SIZE, MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress,
+  acceptsLlmResult
 }
 export default callLLM
