@@ -135,6 +135,13 @@ check('组合名原样保留项按批注入（放課後クライマックスガ�
   tUnit1.includes('放課後クライマックスガールズ → 放課後クライマックスガールズ') && !tUnit1.includes("L'Antica"))
 check('片假名与英文组合名按批注入且不误注入其他组合',
   tUnit2.includes("アンティーカ → L'Antica") && tUnit2.includes('Straylight → Straylight') && !tUnit2.includes('CoMETIK'))
+const tSeason = prompt.renderTermsSection(terms, ['今シーズンのライブが楽しみ。'])
+const tShiisu = prompt.renderTermsSection(terms, ['シーズの新曲'])
+check('今シーズン 不注入 シーズ 术语', !tSeason.includes('シーズ →'))
+check('真实组合名 シーズ 注入官方译名 SHHis',
+  tShiisu.includes('シーズ → SHHis') && !tShiisu.includes('组合名；注意'))
+const tBoth = prompt.renderTermsSection(terms, ['今シーズン、シーズの新曲'])
+check('同一句里的真实 シーズ 仍注入，不被 シーズン 挡住', tBoth.includes('シーズ → SHHis'))
 
 console.log('\n[temperature 默认值与迁移]')
 check('默认 temperature = 0.2', llm.readConfig().temperature === 0.2, String(llm.readConfig().temperature))

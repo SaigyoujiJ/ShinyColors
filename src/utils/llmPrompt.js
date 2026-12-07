@@ -79,7 +79,8 @@ export const UNIT_NAME_TERMS = [
   { source: 'Straylight', target: 'Straylight', preserve: true },
   { source: 'ノクチル', target: 'noctchill' },
   { source: 'noctchill', target: 'noctchill', preserve: true },
-  { source: 'シーズ', target: 'SHHis（组合名；注意与「シーズン/季节」区分）' },
+  // 「シーズ」是「シーズン」的前缀。只在后面不是「ン」时算组合名，译名用官方名 SHHis。
+  { source: 'シーズ', target: 'SHHis', match: (blob) => /シーズ(?!ン)/.test(blob) },
   { source: 'SHHis', target: 'SHHis', preserve: true },
   { source: 'コメティック', target: 'CoMETIK' },
   { source: 'CoMETIK', target: 'CoMETIK', preserve: true }
@@ -238,16 +239,16 @@ export const buildSpeakerRegistry = (idolNameMap) => {
 /** 术语对照表：内置名表 + 组合名表 + 远端名表，去重后供按批筛选 */
 export const buildTermEntries = (idolNameMap) => {
   const map = new Map()
-  const put = (source, target, preserve = false) => {
+  const put = (source, target, preserve = false, match) => {
     const s = str(source)
     const t = str(target)
     if (!s || !t || (!preserve && s === t) || s.length < MIN_ALIAS_LENGTH) return
-    if (!map.has(s)) map.set(s, { source: s, target: t, preserve: !!preserve })
+    if (!map.has(s)) map.set(s, { source: s, target: t, preserve: !!preserve, match })
   }
   IDOL_NAME_TABLE.forEach(entry => {
     nameVariants(entry.source, entry.target).forEach(v => put(v.source, v.target))
   })
-  UNIT_NAME_TERMS.forEach(entry => put(entry.source, entry.target, entry.preserve))
+  UNIT_NAME_TERMS.forEach(entry => put(entry.source, entry.target, entry.preserve, entry.match))
   if (idolNameMap instanceof Map) {
     idolNameMap.forEach((target, source) => put(source, target))
   }
@@ -286,7 +287,8 @@ export const renderTermsSection = (terms, lines, templates = PROMPT_TEMPLATES) =
     const source = str(term.source)
     const target = str(term.target)
     if (source.length < MIN_ALIAS_LENGTH || !target || (!term.preserve && source === target)) continue
-    if (!blob.includes(source)) continue
+    const hit = typeof term.match === 'function' ? term.match(blob) : blob.includes(source)
+    if (!hit) continue
     items.push(render(templates.termItem, { source, target }))
     if (items.length >= MAX_TERM_ITEMS) break
   }
