@@ -5,7 +5,8 @@
 import {
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider,
   setGlobal, readConfig, testConfig, parseExtraBody,
-  THINK_OFF_PRESETS, DEFAULT_EXTRA_BODY
+  THINK_OFF_PRESETS, DEFAULT_EXTRA_BODY,
+  BATCH_SIZE, MIN_BATCH_SIZE, MAX_BATCH_SIZE, BATCH_SIZE_PRESETS
 } from './myLLM'
 
 const html = `
@@ -37,6 +38,9 @@ const html = `
     font-family: inherit; font-size: 13px;
   }
   #sczh-llm-panel textarea { resize: vertical; }
+  .sczh-llm-inline { display: flex; gap: 6px; }
+  .sczh-llm-inline select { flex: 1; }
+  #sczh-llm-panel .sczh-llm-inline input[type="number"] { width: 88px; flex: none; }
   .sczh-llm-btns { display: flex; gap: 6px; }
   .sczh-llm-btns button {
     flex: 1; padding: 6px 4px; border: 1px solid #d7dae3; border-radius: 6px;
@@ -91,6 +95,13 @@ const html = `
       <div class="sczh-llm-row">
         <label for="sczh-llm-temp">temperature</label>
         <input id="sczh-llm-temp" type="number" min="0" max="2" step="0.1">
+      </div>
+      <div class="sczh-llm-row">
+        <label for="sczh-llm-batch-preset">单次翻译行数（默认 ${BATCH_SIZE} 行，${MIN_BATCH_SIZE}-${MAX_BATCH_SIZE}）</label>
+        <div class="sczh-llm-inline">
+          <select id="sczh-llm-batch-preset"></select>
+          <input id="sczh-llm-batch-size" type="number" min="${MIN_BATCH_SIZE}" max="${MAX_BATCH_SIZE}" step="1">
+        </div>
       </div>
       <div class="sczh-llm-row sczh-llm-checks">
         <label><input id="sczh-llm-enabled" type="checkbox"> 启用自有 LLM</label>
@@ -152,6 +163,23 @@ const render = () => {
 
   $('sczh-llm-extra').value = c.extraBody || DEFAULT_EXTRA_BODY
   $('sczh-llm-temp').value = String(c.temperature)
+
+  const batchPreset = $('sczh-llm-batch-preset')
+  batchPreset.innerHTML = ''
+  BATCH_SIZE_PRESETS.forEach(n => {
+    const opt = document.createElement('option')
+    opt.value = String(n)
+    opt.textContent = n === BATCH_SIZE ? `${n} 行（默认）` : `${n} 行`
+    batchPreset.appendChild(opt)
+  })
+  const batchCustom = document.createElement('option')
+  batchCustom.value = 'custom'
+  batchCustom.textContent = '自定义'
+  batchPreset.appendChild(batchCustom)
+  const batchSize = c.batchSize || BATCH_SIZE
+  batchPreset.value = BATCH_SIZE_PRESETS.includes(batchSize) ? String(batchSize) : 'custom'
+  $('sczh-llm-batch-size').value = String(batchSize)
+
   $('sczh-llm-enabled').checked = !!c.enabled
   $('sczh-llm-skip').checked = !!c.skipCaiyun
   $('sczh-llm-current').textContent = `当前：${c.baseUrl} · ${c.model}`
@@ -279,6 +307,32 @@ const bind = () => {
     setGlobal({ temperature: value })
     showResult({ ok: true, title: '已保存', detail: `temperature = ${value}` }, 'info')
   })
+
+  const saveBatchSize = (raw) => {
+    const value = Number(raw)
+    if (!Number.isInteger(value) || value < MIN_BATCH_SIZE || value > MAX_BATCH_SIZE) {
+      showResult({
+        ok: false,
+        title: '单次翻译行数未保存',
+        detail: `请输入 ${MIN_BATCH_SIZE} 到 ${MAX_BATCH_SIZE} 之间的整数。`
+      }, 'error')
+      render()
+      return
+    }
+    setGlobal({ batchSize: value })
+    render()
+    showResult({ ok: true, title: '已保存', detail: `单次翻译行数 = ${value} 行` }, 'info')
+  }
+
+  $('sczh-llm-batch-preset').addEventListener('change', (e) => {
+    if (e.target.value === 'custom') {
+      $('sczh-llm-batch-size').focus()
+      return
+    }
+    saveBatchSize(e.target.value)
+  })
+
+  $('sczh-llm-batch-size').addEventListener('change', (e) => saveBatchSize(e.target.value))
 
   $('sczh-llm-enabled').addEventListener('change', (e) => {
     setGlobal({ enabled: e.target.checked })

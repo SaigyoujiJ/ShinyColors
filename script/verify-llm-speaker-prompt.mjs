@@ -199,14 +199,41 @@ await llm.callLLM(['はづき'], {
 })
 check('非法 context 形状 → 回退基础 prompt 且翻译成功', calls[0].system === base)
 
+console.log('\n[单次翻译行数可配置]')
+check('默认 batchSize = 15', llm.readConfig().batchSize === 15, String(llm.readConfig().batchSize))
+llm.setGlobal({ batchSize: 5 })
+check('setGlobal 可修改 batchSize 为 5', llm.readConfig().batchSize === 5, String(llm.readConfig().batchSize))
+calls.length = 0
+const out5 = await llm.callLLM(lines, { registry, terms, speakers })
+check('batchSize=5 时 16 句切成 4 批（5,5,5,1）',
+  calls.length === 4 && calls.map(c => c.lines.length).join(',') === '5,5,5,1',
+  calls.map(c => c.lines.length).join(','))
+check('batchSize=5 译文仍按原下标回填',
+  out5.length === 16 && out5[0].startsWith('译1-0:') && out5[15].startsWith('译4-0:'))
+llm.setGlobal({ batchSize: 30 })
+calls.length = 0
+await llm.callLLM(lines, { registry, terms, speakers })
+check('batchSize=30 时 16 句合并为 1 批', calls.length === 1 && calls[0].lines.length === 16,
+  calls.map(c => c.lines.length).join(','))
+llm.setGlobal({ batchSize: 0 })
+llm.setGlobal({ batchSize: 999 })
+llm.setGlobal({ batchSize: 12.5 })
+check('非法 batchSize 不覆盖已有配置', llm.readConfig().batchSize === 30, String(llm.readConfig().batchSize))
+mem.set('sczh:llm', withProviders({ batchSize: 'bad' }))
+check('损坏的存储 batchSize 回退默认 15', llm.readConfig().batchSize === 15, String(llm.readConfig().batchSize))
+mem.set('sczh:llm', baseConfig())
+
 console.log('\n[装配层静态检查]')
 const transSrc = read('src/utils/translation.js')
 const llmSrc = read('src/utils/myLLM.js')
+const panelSrc = read('src/utils/llmPanel.js')
 check('collectText 产出 speakerList', /speakerList\.push\(/.test(transSrc))
 check('两处 llmTrans 都传 speakerList', (transSrc.match(/llmTrans\(fixedTextList, speakerList\)/g) || []).length === 2)
 check('装配层构建注册表与术语表', transSrc.includes('buildSpeakerRegistry') && transSrc.includes('buildTermEntries'))
 check('myLLM 逐批构造 system', /const system = buildSystemPrompt\(/.test(llmSrc))
 check('注入只取本批 speakers', /ctx\.speakers\[item\.index\]/.test(llmSrc))
+check('llmPanel 提供单次翻译行数选项并写回全局配置',
+  panelSrc.includes('sczh-llm-batch-preset') && panelSrc.includes('sczh-llm-batch-size') && panelSrc.includes('setGlobal({ batchSize:'))
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项`)
