@@ -78,6 +78,13 @@ check('内置名表 28 条（上游 26 + 补丁 2）', prompt.IDOL_NAME_TABLE.le
 check('补丁 鈴木羽那 → 铃木羽那', terms.some(t => t.source === '鈴木羽那' && t.target === '铃木羽那'))
 check('补丁 郁田はるき → 郁田阳希', terms.some(t => t.source === '郁田はるき' && t.target === '郁田阳希'))
 check('上游日花映射仍在', terms.some(t => t.source === '七草にちか' && t.target === '七草日花'))
+const missingOverrides = prompt.IDOL_NAME_TABLE
+  .map(e => `idol:${e.source}`)
+  .filter(id => !prompt.IDOL_PROMPT_OVERRIDES[id] || !String(prompt.IDOL_PROMPT_OVERRIDES[id]).trim())
+check('全部 28 名偶像均已配置定制说话人 prompt', missingOverrides.length === 0, missingOverrides.join(', '))
+const validIdolIds = new Set(prompt.IDOL_NAME_TABLE.map(e => `idol:${e.source}`))
+const extraOverrides = Object.keys(prompt.IDOL_PROMPT_OVERRIDES).filter(id => !validIdolIds.has(id))
+check('IDOL_PROMPT_OVERRIDES 无无效 key', extraOverrides.length === 0, extraOverrides.join(', '))
 
 console.log('\n[叶月 / 日花 不混淆]')
 const staff = registry.find(p => p.id === 'staff:七草はづき')
@@ -122,6 +129,12 @@ const t2 = prompt.renderTermsSection(terms, ['にちかが来た'])
 check('术语段只含本批出现项',
   t1.includes('鈴木羽那 → 铃木羽那') && !t1.includes('にちか → 日花') &&
   t2.includes('にちか → 日花') && !t2.includes('鈴木羽那 → 铃木羽那'))
+const tUnit1 = prompt.renderTermsSection(terms, ['放課後クライマックスガールズです！'])
+const tUnit2 = prompt.renderTermsSection(terms, ['アンティーカとStraylightのライブ'])
+check('组合名原样保留项按批注入（放課後クライマックスガールズ）',
+  tUnit1.includes('放課後クライマックスガールズ → 放課後クライマックスガールズ') && !tUnit1.includes("L'Antica"))
+check('片假名与英文组合名按批注入且不误注入其他组合',
+  tUnit2.includes("アンティーカ → L'Antica") && tUnit2.includes('Straylight → Straylight') && !tUnit2.includes('CoMETIK'))
 
 console.log('\n[temperature 默认值与迁移]')
 check('默认 temperature = 0.2', llm.readConfig().temperature === 0.2, String(llm.readConfig().temperature))
