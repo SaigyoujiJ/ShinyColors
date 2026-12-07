@@ -59,6 +59,33 @@ export const IDOL_NAME_PATCHES = [
 export const IDOL_NAME_TABLE = UPSTREAM_IDOL_NAMES.concat(IDOL_NAME_PATCHES)
   .map(pair => ({ source: pair[0], target: pair[1] }))
 
+/**
+ * 组合名术语表：统一使用官方原名，禁止随意意译为中文（避免歧义）。
+ * preserve: true 表示即使 source === target 也保留进术语段，明确告知模型原样保留。
+ */
+export const UNIT_NAME_TERMS = [
+  { source: 'イルミネーションスターズ', target: 'illumination STARS' },
+  { source: 'イルミネ', target: 'illumination STARS' },
+  { source: 'illumination STARS', target: 'illumination STARS', preserve: true },
+  { source: 'アンティーカ', target: "L'Antica" },
+  { source: "L'Antica", target: "L'Antica", preserve: true },
+  { source: '放課後クライマックスガールズ', target: '放課後クライマックスガールズ', preserve: true },
+  { source: '放クラ', target: '放課後クライマックスガールズ' },
+  { source: 'アルストロメリア', target: 'ALSTROEMERIA' },
+  { source: 'アルスト', target: 'ALSTROEMERIA' },
+  { source: 'ALSTROEMERIA', target: 'ALSTROEMERIA', preserve: true },
+  { source: 'ストレイライト', target: 'Straylight' },
+  { source: 'ストレイ', target: 'Straylight' },
+  { source: 'Straylight', target: 'Straylight', preserve: true },
+  { source: 'ノクチル', target: 'noctchill' },
+  { source: 'noctchill', target: 'noctchill', preserve: true },
+  // 「シーズ」是「シーズン」的前缀。只在后面不是「ン」时算组合名，译名用官方名 SHHis。
+  { source: 'シーズ', target: 'SHHis', match: (blob) => /シーズ(?!ン)/.test(blob) },
+  { source: 'SHHis', target: 'SHHis', preserve: true },
+  { source: 'コメティック', target: 'CoMETIK' },
+  { source: 'CoMETIK', target: 'CoMETIK', preserve: true }
+]
+
 /** 「姓 名」派生出带空格全名 / 无空格全名 / 名 三种写法 */
 export const nameVariants = (source, target) => {
   const s = str(source)
@@ -84,8 +111,56 @@ const idolAliases = (entry) => {
 
 const DEFAULT_IDOL_PROMPT = '偶像台词：使用术语表中的简体中文译名，保持原句的语气、口癖与称呼习惯，不要添加原文没有的说明。'
 
-/** 后续要定制某个偶像的说话人信息，按 'idol:<日文全名>' 加一条即可 */
-export const IDOL_PROMPT_OVERRIDES = {}
+/**
+ * 28 名偶像的说话人 prompt（按 'idol:<日文全名>' 索引，按组合分组）。
+ * 结合角色设定与上游剧情人工译文习惯编写，涵盖人设基调、敬语/平语、
+ * 第一人称、对制作人称呼与标志性口癖译法。
+ */
+export const IDOL_PROMPT_OVERRIDES = {
+  // illumination STARS
+  'idol:櫻木 真乃': '温和软糯、略带怯意的高中女生，对制作人及他人常用礼貌敬语，第一人称用「我」；称制作人「制作人先生」，惊慌或放松时的「ほわっ／ほわぁ」译作「呼哇」。',
+  'idol:風野 灯織': '认真要强、略微笨拙的优等生口吻，语气克制偏严谨，第一人称用「我」；对制作人用敬语或偏平淡的礼貌语，称呼直译「制作人」，害羞时偶有停顿。',
+  'idol:八宮 めぐる': '阳光开朗、充满活力的日美混血少女，平语居多、亲切热情，第一人称用「我」；称制作人「制作人」，句尾语气明快自然。',
+
+  // L'Antica
+  'idol:月岡 恋鐘': '热情豪爽、元气满满的长崎少女，台词带长崎方言（ばい／とよ／どがん等），中文译作自然热情的口语即可，不必生硬套用特定地方方言；自称「我」或「咱」，称制作人「制作人」。',
+  'idol:田中 摩美々': '慵懒随性、爱恶作剧的小恶魔口吻，常拖长音（ー／ぁ）并用半调侃的敬语（〜ですー／〜ケド），第一人称用「我」，称制作人「制作人」，保留漫不经心感。',
+  'idol:白瀬 咲耶': '优雅从容、带点王子殿下气质的高挑少女，语调华丽温柔、略带戏剧感（如「呵呵」「〜ね／〜かい」），第一人称用「我」，称制作人「制作人」。',
+  'idol:三峰 結華': '轻快俏皮、略带距离感与自嘲的亚文化系少女，常自称「三峰」（有时用「我」）；称制作人「P碳」（Ｐたん）或「制作人」，语调灵动活泼。',
+  'idol:幽谷 霧子': '轻声细语、梦幻温柔的少女，语速缓慢多停顿（……），第一人称用「我」，称制作人「制作人先生」；习惯对动物或物品加「さん」，可依语境译作拟人化爱称（如「小老鼠」「〇〇先生」）。',
+
+  // 放課後クライマックスガールズ
+  'idol:小宮 果穂': '正义感十足、元气满满的小学生，对年长者和制作人一律用认真响亮的敬语，第一人称用「我」，称制作人「制作人」或「制作人先生」，语气直率充满干劲。',
+  'idol:園田 智代子': '亲切阳光、爱吃甜食的元气女高中生，第一人称用「我」；对制作人用礼貌活泼的敬语（「制作人先生」），对同伴用轻松平语，擅长缓和气氛。',
+  'idol:西城 樹里': '爽朗直率、略带男孩子气的傲娇少女，平语口语化（〜だろ／〜ねーし／〜じゃん），第一人称用「我」，称制作人「制作人」，表面嘴硬其实很重情义。',
+  'idol:杜野 凛世': '沉静典雅的大和抚子，说话缓慢多省略号停顿，使用古风敬语（〜でございます／〜ゆえ），常自称「凛世」；称制作人「制作人大人」或「制作人阁下」（プロデューサーさま），语气温婉克制。',
+  'idol:有栖川 夏葉': '自信高傲、自律要强的大小姐，语气干脆利落带大小姐口吻（〜わ／〜ちょうだい），第一人称用「我」，称制作人「制作人」，表达充满气场与热情。',
+
+  // ALSTROEMERIA
+  'idol:大崎 甘奈': '甜美时尚、外向贴心的辣妹系双胞胎妹妹，常自称「甘奈」（正式场合用「我」），称制作人「制作人先生」；语调轻快俏皮，保留原文中的「☆」等情绪符号。',
+  'idol:大崎 甜花': '内向慢热、容易紧张结巴的双胞胎姐姐，常自称「甜花」，称甘奈「小奈」（なーちゃん）、称制作人「制作人先生」；多停顿与结巴，傻笑声「にへへ」译作「嘿嘿」。',
+  'idol:桑山 千雪': '温柔知性、包容力强的成年大姐姐，第一人称用「我」，称制作人「制作人先生」；语气温柔和煦、略带礼貌的敬语与母性关怀，偶尔流露俏皮。',
+
+  // Straylight
+  'idol:芹沢 あさひ': '14岁天才少女，好奇心极强、思维跳跃直率，第一人称用「我」，称制作人「制作人」；常用体育系缩略敬语「〜っす」，中文译作自然利落的口语即可，不必强加生硬敬称。',
+  'idol:黛 冬優子': '具有明显双面性：外人/营业模式下甜美可爱，自称「冬优」（ふゆ），称制作人「制作人先生」；私下本性暴露时毒舌傲娇、平语直率，自称「我」，称制作人「你」或「你这家伙」（あんた），务必随原文语气切换。',
+  'idol:和泉 愛依': '平时是开朗随性的辣妹，自称「咱」（うち）或「我」，爱拖长音（〜）并用轻快口语（マジ／じゃん／っしょ），称制作人「制作人」；舞台/营业模式则切换为寡言冷酷口吻（自称「我」）。',
+
+  // noctchill
+  'idol:浅倉 透': '自然随性、飘忽难测的透明感少女，说话极简、多留白与短句，平语居多，第一人称用「我」，称制作人「制作人」，不要把短句过度补全或扩写。',
+  'idol:樋口 円香': '冷淡敏锐、戒心很强的毒舌少女，对制作人保持距离，常用冷冰冰的敬语讽刺对方并称其「你」（あなた），对幼驯染用简短平语；第一人称用「我」，译文保持克制冷峭。',
+  'idol:福丸 小糸': '胆小认真、爱操心的努力家，容易紧张结巴，受惊时的「ぴぇっ／ぴぇ……」译作「噼诶」；第一人称用「我」，对幼驯染用平语，对制作人（「制作人先生」）及他人用礼貌敬语。',
+  'idol:市川 雛菜': '轻松随性、我行我素的享乐主义少女，常自称「雏菜」，直呼「制作人」；语尾爱拖长音「〜」，口癖「やは〜」译作「呀哈〜」，「しあわせ〜」译作「好幸福〜」。',
+
+  // SHHis
+  'idol:七草 にちか': '七草日花（偶像，非事务员叶月）：16岁，第一人称用「我」，称制作人「制作人」或「制作人先生」；表面活泼客气、略带讨好感，独白或受挫时则敏感自卑又带刺，按原文情绪如实呈现。',
+  'idol:緋田 美琴': '高挑成熟、全身心投入舞台的努力型偶像，生活上略显天然；说话简短平缓直接，平语为主，第一人称用「我」，直呼「制作人」，语气沉静不夸张。',
+
+  // CoMETIK
+  'idol:斑鳩 ルカ': '孤僻厌世、戒心极强的前独行偶像，第一人称用「我」；语气冷淡暴躁、常带嘲讽与抗拒，对他人/粉丝偶用粗口（オマエら／〜ねェよ），译文保持尖锐与压抑感，不要柔化。',
+  'idol:鈴木 羽那': '纯真天然、毫无防备的温柔少女，平语为主、亲切自然，第一人称用「我」，直呼「制作人」；说话直白坦率、带着轻松暖意，没有心机感。',
+  'idol:郁田 はるき': '感性细腻、热爱美术与创作的少女，第一人称用「我」，对制作人用礼貌轻柔的敬语（「制作人」或「制作人先生」）；说话温和认真、偶有思索停顿与独特比喻。'
+}
 
 /**
  * 白名单：制作人 + 七草叶月（事务员）+ 角色名表中的偶像。
@@ -110,7 +185,7 @@ export const BASE_SPEAKER_PROFILES = [
 
 /** 可替换的模板；后续扩展说话人信息只需改这里或 profile.prompt */
 export const PROMPT_TEMPLATES = {
-  terms: '术语对照（仅列出本批台词涉及的条目，请统一按此译名，不要自行音译）：\n{items}',
+  terms: '术语对照（仅列出本批台词涉及的条目，请统一按此译名或保留原文，组合名不要随意意译）：\n{items}',
   termItem: '- {source} → {target}',
   speakers: '本批台词涉及以下人物，请据其身份调整语气与称谓；未列出的人物按普通台词处理：\n{items}',
   speakerItem: '- {name}：{prompt}',
@@ -161,22 +236,23 @@ export const buildSpeakerRegistry = (idolNameMap) => {
   return registry
 }
 
-/** 术语对照表：内置名表 + 远端名表，去重后供按批筛选 */
+/** 术语对照表：内置名表 + 组合名表 + 远端名表，去重后供按批筛选 */
 export const buildTermEntries = (idolNameMap) => {
   const map = new Map()
-  const put = (source, target) => {
+  const put = (source, target, preserve = false, match) => {
     const s = str(source)
     const t = str(target)
-    if (!s || !t || s === t || s.length < MIN_ALIAS_LENGTH) return
-    if (!map.has(s)) map.set(s, t)
+    if (!s || !t || (!preserve && s === t) || s.length < MIN_ALIAS_LENGTH) return
+    if (!map.has(s)) map.set(s, { source: s, target: t, preserve: !!preserve, match })
   }
   IDOL_NAME_TABLE.forEach(entry => {
     nameVariants(entry.source, entry.target).forEach(v => put(v.source, v.target))
   })
+  UNIT_NAME_TERMS.forEach(entry => put(entry.source, entry.target, entry.preserve, entry.match))
   if (idolNameMap instanceof Map) {
     idolNameMap.forEach((target, source) => put(source, target))
   }
-  return Array.from(map, ([source, target]) => ({ source, target }))
+  return Array.from(map.values())
 }
 
 /**
@@ -210,8 +286,9 @@ export const renderTermsSection = (terms, lines, templates = PROMPT_TEMPLATES) =
     if (!term || typeof term !== 'object') continue
     const source = str(term.source)
     const target = str(term.target)
-    if (source.length < MIN_ALIAS_LENGTH || !target || source === target) continue
-    if (!blob.includes(source)) continue
+    if (source.length < MIN_ALIAS_LENGTH || !target || (!term.preserve && source === target)) continue
+    const hit = typeof term.match === 'function' ? term.match(blob) : blob.includes(source)
+    if (!hit) continue
     items.push(render(templates.termItem, { source, target }))
     if (items.length >= MAX_TERM_ITEMS) break
   }
