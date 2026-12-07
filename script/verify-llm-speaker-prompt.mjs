@@ -1,0 +1,195 @@
+/**
+ * 可注入说话人 prompt / temperature 默认值 / 边界情况回归测试。
+ * 运行：node script/verify-llm-speaker-prompt.mjs
+ */
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
+const fails = []
+const check = (name, cond, detail) => {
+  console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`)
+  if (!cond) fails.push(name)
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-speaker-'))
+fs.mkdirSync(path.join(dir, 'src/utils'), { recursive: true })
+for (const file of ['myLLM.js', 'request.js', 'retry.js', 'llmPrompt.js']) {
+  let text = read(`src/utils/${file}`)
+  text = text.replaceAll("from './request'", "from './request.js'")
+  text = text.replaceAll("from './retry'", "from './retry.js'")
+  text = text.replaceAll("from './llmPrompt'", "from './llmPrompt.js'")
+  fs.writeFileSync(path.join(dir, 'src/utils', file), text)
+}
+
+const mem = new Map()
+globalThis.localStorage = {
+  getItem: (k) => mem.has(k) ? mem.get(k) : null,
+  setItem: (k, v) => mem.set(k, String(v)),
+  removeItem: (k) => mem.delete(k)
+}
+const calls = []
+globalThis.window = {
+  GM_xmlhttpRequest (opt) {
+    const data = JSON.parse(opt.data)
+    const lines = JSON.parse(data.messages[1].content)
+    calls.push({
+      system: data.messages[0].content,
+      lines: lines.slice(),
+      temperature: data.temperature
+    })
+    const translated = lines.map((line, i) => `译${calls.length}-${i}:${line}`)
+    const res = { choices: [{ message: { content: JSON.stringify(translated) }, finish_reason: 'stop' }] }
+    opt.onload({ status: 200, responseText: JSON.stringify(res), response: res, statusText: 'OK' })
+  }
+}
+
+const llm = await import(pathToFileURL(path.join(dir, 'src/utils/myLLM.js')).href)
+const prompt = await import(pathToFileURL(path.join(dir, 'src/utils/llmPrompt.js')).href)
+
+const baseConfig = () => JSON.stringify({
+  enabled: true,
+  skipCaiyun: true,
+  baseUrl: 'https://example.test/v1',
+  apiKey: 'k',
+  model: 'm'
+})
+const withProviders = (patch) => JSON.stringify(Object.assign({
+  enabled: true,
+  skipCaiyun: true,
+  temperature: 0.7,
+  activeId: 'p1',
+  providers: [{ id: 'p1', name: 'n', baseUrl: 'https://example.test/v1', apiKey: 'k', model: 'm', extraBody: '{}' }]
+}, patch || {}))
+
+mem.set('sczh:llm', baseConfig())
+const base = llm.SYSTEM_PROMPT
+const registry = prompt.buildSpeakerRegistry()
+const terms = prompt.buildTermEntries()
+const staffTag = '- 七草叶月（283Pro 事务员，非偶像）：'
+const idolTag = '- 七草 日花：'
+
+console.log('\n[数据层 / 名表差异]')
+check('内置名表 28 条（上游 26 + 补丁 2）', prompt.IDOL_NAME_TABLE.length === 28,
+  String(prompt.IDOL_NAME_TABLE.length))
+check('补丁 鈴木羽那 → 铃木羽那', terms.some(t => t.source === '鈴木羽那' && t.target === '铃木羽那'))
+check('补丁 郁田はるき → 郁田阳希', terms.some(t => t.source === '郁田はるき' && t.target === '郁田阳希'))
+check('上游日花映射仍在', terms.some(t => t.source === '七草にちか' && t.target === '七草日花'))
+
+console.log('\n[叶月 / 日花 不混淆]')
+const staff = registry.find(p => p.id === 'staff:七草はづき')
+const idol = registry.find(p => p.id === 'idol:七草 にちか')
+check('两者是不同 ID 的两个条目', !!staff && !!idol && staff.id !== idol.id)
+check('两者都不把姓氏「七草」作为别名', !staff.names.includes('七草') && !idol.names.includes('七草'))
+check('叶月别名不含日花 / 日花别名不含叶月',
+  !staff.names.some(n => n.includes('日花')) &&
+  !idol.names.some(n => n.includes('叶月') || n.includes('はづき')))
+const hitHazuki = prompt.matchProfiles(registry, ['おはよう'], ['はづき'])
+check('はづき 只命中 staff 叶月', hitHazuki.some(p => p.id === staff.id) && !hitHazuki.some(p => p.id === idol.id))
+const hitNichika = prompt.matchProfiles(registry, ['にちか、おはよう'], [])
+check('台词中的 にちか 只命中偶像日花', hitNichika.some(p => p.id === idol.id) && !hitNichika.some(p => p.id === staff.id))
+
+console.log('\n[模板与边界]')
+check('registry 为空 → 原样返回 base',
+  prompt.buildSystemPrompt({ base, registry: [], terms: [], lines: ['はづき'], speakers: ['はづき'] }) === base)
+const blankProfiles = registry.map(p => Object.assign({}, p, { prompt: '' }))
+check('附加信息全为空 → 不生成人物段',
+  prompt.buildSystemPrompt({ base, registry: blankProfiles, terms: [], lines: ['はづき'], speakers: ['はづき'] }) === base)
+check('未匹配（全是路人）→ 不注入',
+  prompt.buildSystemPrompt({ base, registry, terms, lines: ['こんにちは'], speakers: ['通行人A'] }) === base)
+const partial = prompt.buildSystemPrompt({
+  base, registry, terms, lines: ['はづき', '普通', 'にちか'], speakers: [null, '通行人', undefined]
+})
+check('部分匹配 + speakers 长度不符 → 只注入命中项', partial.includes(staffTag) && partial.includes(idolTag))
+const weird = prompt.buildSystemPrompt({
+  base,
+  registry: [null, { names: null }, { names: ['はづき'], prompt: 'x', zh: 'y' }],
+  terms: [null, { source: null }],
+  lines: [null, 'はづき'],
+  speakers: [1, {}, null]
+})
+check('非法 registry / terms / speakers 不抛错', typeof weird === 'string' && weird.startsWith(base))
+const broken = prompt.buildSystemPrompt({
+  base, registry, terms, lines: ['はづき'], speakers: ['はづき'],
+  templates: { terms: { toString () { throw new Error('boom') } }, speakers: null }
+})
+check('模板渲染异常降级回基础 prompt', broken === base)
+const t1 = prompt.renderTermsSection(terms, ['鈴木羽那が来た'])
+const t2 = prompt.renderTermsSection(terms, ['にちかが来た'])
+check('术语段只含本批出现项',
+  t1.includes('鈴木羽那 → 铃木羽那') && !t1.includes('にちか → 日花') &&
+  t2.includes('にちか → 日花') && !t2.includes('鈴木羽那 → 铃木羽那'))
+
+console.log('\n[temperature 默认值与迁移]')
+check('默认 temperature = 0.2', llm.readConfig().temperature === 0.2, String(llm.readConfig().temperature))
+mem.set('sczh:llm', withProviders())
+check('旧默认 0.7 且未在 UI 改过 → 迁移为 0.2', llm.readConfig().temperature === 0.2)
+mem.set('sczh:llm', withProviders({ temperatureTouched: true }))
+check('用户显式设置过的 0.7 原样保留', llm.readConfig().temperature === 0.7)
+llm.setGlobal({ temperature: 0.9 })
+check('UI 仍可修改 temperature', llm.readConfig().temperature === 0.9)
+mem.set('sczh:llm', baseConfig())
+
+console.log('\n[批次注入集成]')
+calls.length = 0
+await llm.callLLM(['こんにちは。'])
+check('无 context 时 system 与旧版逐字一致', calls[0].system === base)
+check('请求里 temperature = 0.2', calls[0].temperature === 0.2, String(calls[0].temperature))
+
+calls.length = 0
+const lines = []
+const speakers = []
+for (let i = 0; i < 16; i++) {
+  lines.push(i < 15 ? `鈴木羽那の台詞${i}` : `にちかの台詞${i}`)
+  speakers.push(i < 15 ? 'はづき' : 'にちか')
+}
+const out = await llm.callLLM(lines, { registry, terms, speakers })
+check('16 句按 15 行切成两批', calls.length === 2 && calls[0].lines.length === 15 && calls[1].lines.length === 1,
+  calls.map(c => c.lines.length).join(','))
+check('第 1 批注入叶月、不注入日花', calls[0].system.includes(staffTag) && !calls[0].system.includes(idolTag))
+check('第 2 批注入日花、不注入叶月', calls[1].system.includes(idolTag) && !calls[1].system.includes(staffTag))
+check('第 1 批术语只含本批的鈴木羽那',
+  calls[0].system.includes('鈴木羽那 → 铃木羽那') && !calls[0].system.includes('にちか → 日花'))
+check('第 2 批术语只含本批のにちか',
+  calls[1].system.includes('にちか → 日花') && !calls[1].system.includes('鈴木羽那 → 铃木羽那'))
+check('注入后译文仍按原下标回填',
+  out.length === 16 && out[0].startsWith('译1-0:') && out[15].startsWith('译2-0:'))
+
+calls.length = 0
+await llm.callLLM(['こんにちは'], { registry: [], terms: [], speakers: [null] })
+check('空 registry / 说话人为空 → system 不变', calls[0].system === base)
+
+calls.length = 0
+await llm.callLLM(['こんにちは'], { registry, terms, speakers: ['通行人A', '通行人B', '通行人C'] })
+check('speakers 超长且全是路人 → 不注入', calls[0].system === base)
+
+calls.length = 0
+const mixed = await llm.callLLM(['はづき', '普通台词', 'にちか'], {
+  registry, terms, speakers: [null, '通行人']
+})
+check('部分匹配 + speakers 长度不足 → 不异常',
+  mixed.length === 3 && calls[0].system.includes(staffTag) && calls[0].system.includes(idolTag))
+
+calls.length = 0
+await llm.callLLM(['はづき'], {
+  registry: [null, { names: null }], terms: [null, {}], speakers: [1, {}, null]
+})
+check('非法 context 形状 → 回退基础 prompt 且翻译成功', calls[0].system === base)
+
+console.log('\n[装配层静态检查]')
+const transSrc = read('src/utils/translation.js')
+const llmSrc = read('src/utils/myLLM.js')
+check('collectText 产出 speakerList', /speakerList\.push\(/.test(transSrc))
+check('两处 llmTrans 都传 speakerList', (transSrc.match(/llmTrans\(fixedTextList, speakerList\)/g) || []).length === 2)
+check('装配层构建注册表与术语表', transSrc.includes('buildSpeakerRegistry') && transSrc.includes('buildTermEntries'))
+check('myLLM 逐批构造 system', /const system = buildSystemPrompt\(/.test(llmSrc))
+check('注入只取本批 speakers', /ctx\.speakers\[item\.index\]/.test(llmSrc))
+
+if (fails.length) {
+  console.log(`\n失败 ${fails.length} 项`)
+  process.exit(1)
+}
+console.log('\n全部通过')

@@ -13,7 +13,8 @@
     "dev-text": "npm run data && rollup --config ./script/build.js --environment BUILD:development,DEV,TEXT && npm run server",
     "deploy": "node ./script/cleanDist.js && rollup --config ./script/build.js && node ./script/deploy.js",
     "deploy_action": "cross-env CUSTOM_DOMAIN=true GITHUB_ACTION=true npm run deploy",
-    "server": "node ./script/server.js"
+    "server": "node ./script/server.js",
+    "test": "node ./script/verify-llm-blank-lines.mjs && node ./script/verify-llm-speaker-prompt.mjs"
   },
   "dependencies": {
     "core-js": "3",
