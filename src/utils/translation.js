@@ -2,11 +2,13 @@ import { getNounFix, getCaiyunPrefix } from '../store/text-fix'
 import { replaceWords, log, log2, replaceQuote, fixWrap, replaceWrap, storyTextLogStyle, tagStoryText, sess } from '../utils/index'
 import { fetchInfo } from './fetch'
 import { getCommStory } from '../store/story'
+import { getIdolName } from '../store/name'
 import getTypeTextMap from '../store/typeText'
 import config from '../config'
 import caiyunApi from './caiyun'
 import showAiTransHint from '../utils/aiTransHint'
 import { readConfig, callLLM, emitLLMProgress, acceptsLlmResult } from './myLLM'
+import { buildSpeakerRegistry, buildTermEntries } from './llmPrompt'
 import retryOnce from './retry'
 
 const joinBr = (list, br, transArr) => {
@@ -86,6 +88,30 @@ const caiyunTrans = async (source) => {
 }
 
 /**
+ * 名词表 / 说话人注册表的装配层，只构建一次。
+ * 远端 idol-name.csv 不可用时退回内置表（28 条偶像 + 制作人 + 七草叶月），
+ * 翻译流程不受影响；构建异常同样降级为空上下文。
+ */
+let llmContextPromise = null
+const getLLMContext = () => {
+  if (!llmContextPromise) {
+    llmContextPromise = (async () => {
+      let idolNameMap = null
+      try {
+        idolNameMap = await getIdolName()
+      } catch (e) {
+        console.warn('[sczh][LLM] 角色名表加载失败，使用内置名表', e)
+      }
+      return {
+        registry: buildSpeakerRegistry(idolNameMap),
+        terms: buildTermEntries(idolNameMap)
+      }
+    })().catch(() => ({ registry: buildSpeakerRegistry(), terms: buildTermEntries() }))
+  }
+  return llmContextPromise
+}
+
+/**
  * 自有 LLM 兜底层。
  *
  * 旧实现复用 caiyunTrans 的 joinText/splitText/joinBr「按行」管线：句子内部
@@ -93,11 +119,12 @@ const caiyunTrans = async (source) => {
  * 现在改为以「句」为单位整体交给 callLLM，由 callLLM 内部按每批最多 15 行切批、
  * 串行请求、逐批校验长度并按原顺序合并。空白或仅换行的原文原位保留，
  * 不因这些空行否决其余译文；失败批的重试由 callLLM 内部逐批完成，这里不再整段重跑。
- * 批次级错误与进度由 callLLM 输出到控制台与进度总线。最终成功/失败由本层写回结果决定。
+ * 说话人名与台词一起按批送给 callLLM，由它只注入本批命中的术语与人物。
  */
-const llmTrans = async (source) => {
+const llmTrans = async (source, speakers = []) => {
   try {
-    const trans = await callLLM(source)
+    const context = await getLLMContext()
+    const trans = await callLLM(source, Object.assign({}, context, { speakers }))
     if (!Array.isArray(trans) || trans.length !== source.length) {
       console.warn('[sczh][LLM] 译文行数与原文不一致，放弃本次兜底', {
         expected: source.length,
@@ -123,6 +150,7 @@ const textKeys = [
 const collectText = (data, commMap, typeTextMap) => {
   const textInfo = []
   const textList = []
+  const speakerList = []
   data.forEach((item, index) => {
     textKeys.forEach(key => {
       let text = fixWrap(item[key])
@@ -134,11 +162,13 @@ const collectText = (data, commMap, typeTextMap) => {
         } else {
           textInfo.push({ key, index })
           textList.push(text)
+          // autoTrans 先于 transSpeaker 执行，此时 speaker 还是日文原文
+          speakerList.push(item && item.speaker ? String(item.speaker) : '')
         }
       }
     })
   })
-  return { textInfo, textList }
+  return { textInfo, textList, speakerList }
 }
 
 const preFix = async (list) => {
@@ -179,7 +209,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
   if (!data.length) return
   const commMap = await getCommStory()
   const typeTextMap = await getTypeTextMap()
-  const { textInfo, textList } = collectText(data, commMap, typeTextMap)
+  const { textInfo, textList, speakerList } = collectText(data, commMap, typeTextMap)
   if (!textInfo.length) return
 
   const storyKey = name || data
@@ -213,7 +243,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
           if (llm.enabled && llm.skipCaiyun) {
             // 第三层直接换成自有大模型：失败的批已在 callLLM 内单独重试 1 次，
             // 这里不再整段重跑，避免重复请求已成功的批
-            transList = await llmTrans(fixedTextList)
+            transList = await llmTrans(fixedTextList, speakerList)
             if (acceptsLlmResult(transList, fixedTextList)) {
               transHint = '这段剧情由自有大模型机翻'
             } else {
@@ -231,7 +261,7 @@ const autoTrans = async (data, name, printText, skip = false) => {
             } else {
               transList = []
               if (llm.enabled) {
-                const fallback = await llmTrans(fixedTextList)
+                const fallback = await llmTrans(fixedTextList, speakerList)
                 if (acceptsLlmResult(fallback, fixedTextList)) {
                   transList = fallback
                   transHint = '这段剧情由自有大模型机翻（彩云小译失败）'

@@ -6,18 +6,23 @@
  * - baseUrl 使用 OpenAI Chat Completions 兼容协议（OpenAI / DeepSeek / 通义 / 本地代理等）。
  * - apiKey 可以留空：此时请求发给你自己的后端代理，由后端持有密钥，更安全。
  * - 默认走 OpenAI 兼容协议，只发标准字段；各厂商的「关闭思考」开关按需选预设，按供应商保存。
- * - temperature 全局默认 0.7。
+ * - temperature 全局默认 0.2（旧默认 0.7 的配置会自动迁移一次，UI 仍可修改）。
+ * - 支持按批注入名词表与说话人附加 prompt（见 ./llmPrompt）：
+ *   每批只注入本批原文中出现的术语与人物，context 缺省时 prompt 与旧版完全一致。
  * - 整段台词按每批最多 15 行串行请求，逐批校验后按原顺序合并；
  *   失败的批单独重试 1 次，不重跑已成功的批。
  * - 分批进度通过事件总线发布，由剧情提取悬浮按钮订阅展示。
  */
 import request from './request'
 import retryOnce from './retry'
+import { buildSystemPrompt } from './llmPrompt'
 
 const STORE_KEY = 'sczh:llm'
 const TAG = '[sczh][LLM]'
 const REQUEST_TIMEOUT = 60 * 1000
-const DEFAULT_TEMPERATURE = 0.7
+const DEFAULT_TEMPERATURE = 0.2
+/** 旧默认；仅当配置从未在 UI 中修改过时才迁移，避免覆盖用户显式设置 */
+const LEGACY_TEMPERATURE = 0.7
 /** 本地模型关闭思考模式后单批行数过多容易合并/漏行，按行切批可保证长度对齐 */
 const BATCH_SIZE = 15
 /** 保留原有单批体积保护，按 UTF-8 字节计 */
@@ -92,9 +97,26 @@ const defaultStore = (patch) => Object.assign({
   // false = 保留彩云作为第三层；true = 跳过彩云，自有 LLM 直接当第三层
   skipCaiyun: false,
   temperature: DEFAULT_TEMPERATURE,
+  // temperatureTouched：用户是否在 UI 里显式改过；temperatureMigrated：旧默认是否已迁移
+  temperatureTouched: false,
+  temperatureMigrated: false,
   activeId: '',
   providers: []
 }, patch || {})
+
+/**
+ * 旧版默认 0.7 会被写进 localStorage。只迁移「从未在 UI 改过、值恰好是旧默认」
+ * 的配置，用户显式设置过的值（含显式设成 0.7）原样保留。
+ */
+const applyTemperatureMigration = (raw, store) => {
+  const needMigrate = !raw.temperatureMigrated
+  if (needMigrate && !raw.temperatureTouched && raw.temperature === LEGACY_TEMPERATURE) {
+    store.temperature = DEFAULT_TEMPERATURE
+  }
+  store.temperatureMigrated = true
+  if (needMigrate) writeStore(store)
+  return store
+}
 
 /** 读取并规范化配置；兼容旧版单份配置（enabled/baseUrl/apiKey/model/skipCaiyun） */
 const readStore = () => {
@@ -128,7 +150,7 @@ const readStore = () => {
     }
     // 修正结果必须写回：否则每次读取都会重新生成 id，切换与局部更新会失效
     if (repaired) writeStore(store)
-    return store
+    return applyTemperatureMigration(raw, store)
   }
 
   const legacy = defaultProvider({
@@ -145,7 +167,7 @@ const readStore = () => {
   })
   // 旧版单份配置立即落盘，保证供应商 id 稳定
   writeStore(store)
-  return store
+  return applyTemperatureMigration(raw, store)
 }
 
 const writeStore = (store) => {
@@ -175,17 +197,27 @@ const buildHeaders = (c) => {
 }
 
 /** 额外参数先铺底，再用必需字段覆盖，避免误改 model / temperature / messages */
-const buildRequestData = (c, lines) => {
+const buildRequestData = (c, lines, system) => {
   const extra = parseExtraBody(c.extraBody)
   if (extra.error) warn(extra.error, c.extraBody)
   return Object.assign({}, extra.obj, {
     model: c.model,
     temperature: c.temperature,
     messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: typeof system === 'string' && system ? system : SYSTEM_PROMPT },
       { role: 'user', content: JSON.stringify(lines) }
     ]
   })
+}
+
+/** context 允许缺省 / 长度不符 / 元素为 null，统一收敛成安全形状 */
+const normalizeContext = (context) => {
+  const c = context && typeof context === 'object' ? context : {}
+  return {
+    terms: Array.isArray(c.terms) ? c.terms : [],
+    registry: Array.isArray(c.registry) ? c.registry : [],
+    speakers: Array.isArray(c.speakers) ? c.speakers : []
+  }
 }
 
 /** 返回当前生效的扁平配置，保持 translation.js 的调用契约不变 */
@@ -220,7 +252,10 @@ const saveConfig = (patch = {}) => {
     if (idx > -1) store.providers[idx] = Object.assign({}, store.providers[idx], providerPatch)
   }
   ;['enabled', 'skipCaiyun', 'temperature'].forEach(key => {
-    if (Object.prototype.hasOwnProperty.call(patch, key)) store[key] = patch[key]
+    if (Object.prototype.hasOwnProperty.call(patch, key)) {
+      store[key] = patch[key]
+      if (key === 'temperature') store.temperatureTouched = true
+    }
   })
   writeStore(store)
   return readConfig()
@@ -276,6 +311,7 @@ const setGlobal = (patch) => {
   })
   if (typeof patch.temperature === 'number' && isFinite(patch.temperature)) {
     store.temperature = patch.temperature
+    store.temperatureTouched = true
   }
   writeStore(store)
   return store
@@ -387,10 +423,10 @@ const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
   )
 })
 
-const sendChat = (c, lines) => withTimeout(request(`${c.baseUrl}/chat/completions`, {
+const sendChat = (c, lines, system) => withTimeout(request(`${c.baseUrl}/chat/completions`, {
   method: 'POST',
   headers: buildHeaders(c),
-  data: JSON.stringify(buildRequestData(c, lines))
+  data: JSON.stringify(buildRequestData(c, lines, system))
 }), REQUEST_TIMEOUT, 'chat/completions')
 
 /** 空串、纯空白、纯换行都视为空行：不送模型，原位保留，避免模型漏行或触发「译文为空」误判 */
@@ -467,10 +503,10 @@ const failBatch = (batch, total, reason, output) => {
  * 不自动补齐、截断或重排，长度不符一律失败，避免内容丢失与顺序错乱。
  * 元素内部的换行由 parseArray / escapeControlInStrings 还原，不参与行数统计。
  */
-const callLLMBatch = async (c, lines, batch, total) => {
+const callLLMBatch = async (c, lines, batch, total, system) => {
   let res
   try {
-    res = await sendChat(c, lines)
+    res = await sendChat(c, lines, system)
   } catch (e) {
     return failBatch(batch, total, `请求失败：${e && e.message ? e.message : e}`)
   }
@@ -499,9 +535,12 @@ const callLLMBatch = async (c, lines, batch, total) => {
  * 翻译整段台词：分批串行请求，逐批校验，按原始下标合并为完整译文。
  * 失败的批由 retryOnce 单独重试 1 次，已成功的批不重跑。
  * @param {string[]} lines 逐句日文原文（元素内部可含换行）
+ * @param {object} [context] 可选的 prompt 上下文：{ terms, registry, speakers }
+ *   speakers 与 lines 等长，元素为说话人原文名（可为空 / 缺失）。
+ *   每批只用本批的 lines 与 speakers 生成附加 prompt，不做全量注入。
  * @returns {Promise<string[]>} 与输入等长、顺序一致的译文数组；任一批异常返回 []（控制台含批次级错误）
  */
-const callLLM = async (lines) => {
+const callLLM = async (lines, context = {}) => {
   const c = readConfig()
   if (!c.enabled || !c.baseUrl) {
     warn('未启用或缺少 baseUrl，跳过')
@@ -514,6 +553,7 @@ const callLLM = async (lines) => {
   if (!lines.length) return []
 
   const source = lines.map(line => (typeof line === 'string' ? line : String(line == null ? '' : line)))
+  const ctx = normalizeContext(context)
   const batches = makeBatches(source)
   const total = batches.length
   // 先用原文铺底：空行原样保留，任何漏填的下标都会在末尾完整性自检中被发现
@@ -527,6 +567,15 @@ const callLLM = async (lines) => {
       continue
     }
     const sent = batch.items.map(item => item.line)
+    // 只取本批的说话人；索引越界 / null / 空串一律按「无说话人」处理
+    const batchSpeakers = batch.items.map(item => ctx.speakers[item.index] || '')
+    const system = buildSystemPrompt({
+      base: SYSTEM_PROMPT,
+      terms: ctx.terms,
+      registry: ctx.registry,
+      lines: sent,
+      speakers: batchSpeakers
+    })
     let attempt = 0
     // 只重试当前批：整段重跑会重复请求已成功的批，也会放大限流风险
     const outcome = await retryOnce(
@@ -540,7 +589,7 @@ const callLLM = async (lines) => {
             ? `第 ${batch.no}/${total} 批重试中`
             : `正在翻译第 ${batch.no}/${total} 批（${sent.length} 行）`
         })
-        return callLLMBatch(c, sent, batch, total)
+        return callLLMBatch(c, sent, batch, total, system)
       },
       r => !!(r && r.ok),
       `自有大模型 ${batchLabel(batch, total)}`,
@@ -668,6 +717,6 @@ export {
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider, setGlobal,
   parseExtraBody, THINK_OFF_PRESETS, DEFAULT_TEMPERATURE, DEFAULT_EXTRA_BODY,
   BATCH_SIZE, MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress,
-  acceptsLlmResult
+  acceptsLlmResult, SYSTEM_PROMPT
 }
 export default callLLM
