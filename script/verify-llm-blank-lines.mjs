@@ -5,9 +5,9 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { pathToFileURL } from 'url'
+import { fileURLToPath, pathToFileURL } from 'url'
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
 const fails = []
 const check = (name, cond, detail) => {
@@ -17,10 +17,11 @@ const check = (name, cond, detail) => {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-blank-'))
 fs.mkdirSync(path.join(dir, 'src/utils'), { recursive: true })
-for (const file of ['myLLM.js', 'request.js', 'retry.js']) {
+for (const file of ['myLLM.js', 'request.js', 'retry.js', 'llmPrompt.js']) {
   let text = read(`src/utils/${file}`)
   text = text.replaceAll("from './request'", "from './request.js'")
   text = text.replaceAll("from './retry'", "from './retry.js'")
+  text = text.replaceAll("from './llmPrompt'", "from './llmPrompt.js'")
   fs.writeFileSync(path.join(dir, 'src/utils', file), text)
 }
 
