@@ -23,9 +23,17 @@ const REQUEST_TIMEOUT = 60 * 1000
 const DEFAULT_TEMPERATURE = 0.2
 /** 旧默认；仅当配置从未在 UI 中修改过时才迁移，避免覆盖用户显式设置 */
 const LEGACY_TEMPERATURE = 0.7
-/** 本地模型关闭思考模式后单批行数过多容易合并/漏行，按行切批可保证长度对齐 */
+/** 本地模型关闭思考模式后单批行数过多容易合并/漏行，默认按 15 行切批，可在配置面板调整 */
 const BATCH_SIZE = 15
-/** 保留原有单批体积保护，按 UTF-8 字节计 */
+const MIN_BATCH_SIZE = 1
+const MAX_BATCH_SIZE = 100
+const BATCH_SIZE_PRESETS = [5, 10, 15, 20, 30, 50]
+const normalizeBatchSize = (value) => {
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < MIN_BATCH_SIZE || n > MAX_BATCH_SIZE) return BATCH_SIZE
+  return n
+}
+/** 保留原有单批体积保护，按 UTF-8 字节计（单批行数调大时按每行 200B 等比放宽） */
 const MAX_BATCH_BYTES = 3000
 /** 失败批重试前的等待，规避自建代理 / LLM 服务的限流（429） */
 const BATCH_RETRY_DELAY = 1200
@@ -97,6 +105,7 @@ const defaultStore = (patch) => Object.assign({
   // false = 保留彩云作为第三层；true = 跳过彩云，自有 LLM 直接当第三层
   skipCaiyun: false,
   temperature: DEFAULT_TEMPERATURE,
+  batchSize: BATCH_SIZE,
   // temperatureTouched：用户是否在 UI 里显式改过；temperatureMigrated：旧默认是否已迁移
   temperatureTouched: false,
   temperatureMigrated: false,
@@ -141,6 +150,7 @@ const readStore = () => {
       skipCaiyun: !!raw.skipCaiyun,
       temperature: typeof raw.temperature === 'number' && isFinite(raw.temperature)
         ? raw.temperature : DEFAULT_TEMPERATURE,
+      batchSize: normalizeBatchSize(raw.batchSize),
       activeId: raw.activeId || '',
       providers
     })
@@ -228,6 +238,7 @@ const readConfig = () => {
     enabled: store.enabled,
     skipCaiyun: store.skipCaiyun,
     temperature: store.temperature,
+    batchSize: store.batchSize,
     activeId: store.activeId,
     providerId: p.id,
     name: p.name,
@@ -257,6 +268,12 @@ const saveConfig = (patch = {}) => {
       if (key === 'temperature') store.temperatureTouched = true
     }
   })
+  if (Object.prototype.hasOwnProperty.call(patch, 'batchSize')) {
+    const n = Number(patch.batchSize)
+    if (Number.isInteger(n) && n >= MIN_BATCH_SIZE && n <= MAX_BATCH_SIZE) {
+      store.batchSize = n
+    }
+  }
   writeStore(store)
   return readConfig()
 }
@@ -312,6 +329,10 @@ const setGlobal = (patch) => {
   if (typeof patch.temperature === 'number' && isFinite(patch.temperature)) {
     store.temperature = patch.temperature
     store.temperatureTouched = true
+  }
+  if (typeof patch.batchSize === 'number' && Number.isInteger(patch.batchSize) &&
+    patch.batchSize >= MIN_BATCH_SIZE && patch.batchSize <= MAX_BATCH_SIZE) {
+    store.batchSize = patch.batchSize
   }
   writeStore(store)
   return store
@@ -554,7 +575,9 @@ const callLLM = async (lines, context = {}) => {
 
   const source = lines.map(line => (typeof line === 'string' ? line : String(line == null ? '' : line)))
   const ctx = normalizeContext(context)
-  const batches = makeBatches(source)
+  const batchSize = normalizeBatchSize(c.batchSize)
+  const batchBytes = Math.max(MAX_BATCH_BYTES, batchSize * 200)
+  const batches = makeBatches(source, batchSize, batchBytes)
   const total = batches.length
   // 先用原文铺底：空行原样保留，任何漏填的下标都会在末尾完整性自检中被发现
   const result = source.slice()
@@ -716,7 +739,8 @@ export {
   readConfig, saveConfig, setupLLMConfig, callLLM, testConfig,
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider, setGlobal,
   parseExtraBody, THINK_OFF_PRESETS, DEFAULT_TEMPERATURE, DEFAULT_EXTRA_BODY,
-  BATCH_SIZE, MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress,
+  BATCH_SIZE, MIN_BATCH_SIZE, MAX_BATCH_SIZE, BATCH_SIZE_PRESETS, normalizeBatchSize,
+  MAX_BATCH_BYTES, BATCH_RETRY_DELAY, onLLMProgress, emitLLMProgress,
   acceptsLlmResult, SYSTEM_PROMPT
 }
 export default callLLM
