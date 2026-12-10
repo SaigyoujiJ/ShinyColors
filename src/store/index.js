@@ -4,31 +4,73 @@ import { isNewVersion, trimWrap, restoreSpace } from '../utils/'
 import parseCsv from '../utils/parseCsv'
 import sortWords from '../utils/sortWords'
 
-// 旧实现把全部 CSV 原文累积在 sczh:data 一个值里，每次写入都要 JSON.stringify 整个对象。
-// 21 个 CSV 依次写入时累计序列化约 10 MB（首个 18.7 KB → 末次 717.5 KB）。
-// 改为「索引（version + hashes）+ 每个文件一个键」，单次写入只处理一个文件，累计降到约 0.73 MB。
+// 缓存布局：
+//   sczh:data:index          → { version }
+//   sczh:data:<type>@<hash>  → 该文件在 manifest 中对应 hash 的原文
+//
+// 旧实现把全部 CSV 原文累积在 sczh:data 一个值里，每次写入都要 JSON.stringify 整个对象
+// （21 个 CSV 依次写入时累计序列化约 10 MB）。
+//
+// hash 编入键名而不是单独存在索引里：读取时用「当前 manifest 的 hash」拼出键名，
+// 一次 getItem 同时确定值与它对应的 hash。由此避开两个问题：
+//   1. 跨标签页各持不同 manifest 快照时，一个标签页不可能读到另一个标签页为不同 hash 写入的值；
+//   2. 不存在「先更新 hash、后写值」的中间态——值写失败就是键不存在，下次自然重新拉取。
 const INDEX_KEY = 'sczh:data:index'
 const DATA_PREFIX = 'sczh:data:'
 const LEGACY_KEY = 'sczh:data'
 
 let index = null
+let indexPersisted = false
 
 const hashKeyOf = (type) => /(\.csv|\.json)/.test(type) ? type : `${type}.csv`
 
-const removeAll = () => {
-  index = null
+const valueKeyOf = (type, hash) => `${DATA_PREFIX}${type}@${hash}`
+
+const listKeys = () => {
+  const keys = []
   try {
-    const keys = []
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
-      if (key && (key === INDEX_KEY || key === LEGACY_KEY || key.startsWith(DATA_PREFIX))) {
-        keys.push(key)
-      }
+      if (key) keys.push(key)
     }
-    keys.forEach(key => localStorage.removeItem(key))
   } catch (err) {
     console.error(err)
   }
+  return keys
+}
+
+const removeKey = (key) => {
+  try {
+    localStorage.removeItem(key)
+  } catch (err) {
+    console.error(err)
+  }
+}
+
+const removeAll = () => {
+  index = null
+  indexPersisted = false
+  listKeys().forEach(key => {
+    if (key === LEGACY_KEY || key.startsWith(DATA_PREFIX)) removeKey(key)
+  })
+}
+
+/**
+ * 清掉同一 type 下 hash 已过期的键。hash 变化后旧键再也读不到，留着只会白占配额
+ * （每次数据更新都会泄漏一份全量数据，几次更新后就会写不进去）。
+ * 同时清掉上一版布局留下的裸键 sczh:data:<type>（无 @hash）。
+ *
+ * 取舍：两个标签页持有不同 manifest 快照时，后写入的一方会清掉另一方的键，
+ * 对方读到 miss 后重新拉取。代价是多下载一次，换来「绝不返回 hash 与值错配的数据」。
+ * 每个标签页对每个 type 只读一次 localStorage（结果进内存缓存），所以抖动有界。
+ */
+const removeStale = (type, keepKey) => {
+  const prefix = `${DATA_PREFIX}${type}@`
+  const bareKey = `${DATA_PREFIX}${type}`
+  listKeys().forEach(key => {
+    if (key === keepKey || key === INDEX_KEY) return
+    if (key === bareKey || key.startsWith(prefix)) removeKey(key)
+  })
 }
 
 /**
@@ -49,29 +91,36 @@ const migrateLegacy = () => {
   try {
     legacy = JSON.parse(str)
   } catch (err) {
-    try { localStorage.removeItem(LEGACY_KEY) } catch (e) {}
+    removeKey(LEGACY_KEY)
     return null
   }
-  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
-    try { localStorage.removeItem(LEGACY_KEY) } catch (e) {}
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy) || typeof legacy.version !== 'string') {
+    removeKey(LEGACY_KEY)
     return null
   }
+  const legacyHashes = legacy.hashes && typeof legacy.hashes === 'object' ? legacy.hashes : {}
   const written = []
   try {
     Object.keys(legacy).forEach(type => {
       if (type === 'hashes' || type === 'version') return
-      const key = DATA_PREFIX + type
-      localStorage.setItem(key, legacy[type])
+      const hash = legacyHashes[hashKeyOf(type)]
+      const value = legacy[type]
+      // 旧实现只在 hash 命中时才返回缓存，没有 hash 的键（story-ai.json）从未被读到；
+      // 非字符串值说明缓存已损坏。两者都不迁移，让读取路径重新拉取。
+      if (!hash || typeof value !== 'string') return
+      const key = valueKeyOf(type, hash)
+      localStorage.setItem(key, value)
       written.push(key)
     })
-    const migrated = { version: legacy.version, hashes: legacy.hashes || {} }
+    const migrated = { version: legacy.version }
     localStorage.setItem(INDEX_KEY, JSON.stringify(migrated))
     localStorage.removeItem(LEGACY_KEY)
     return migrated
   } catch (err) {
-    written.forEach(key => { try { localStorage.removeItem(key) } catch (e) {} })
-    try { localStorage.removeItem(INDEX_KEY) } catch (e) {}
-    try { localStorage.removeItem(LEGACY_KEY) } catch (e) {}
+    console.error(err)
+    written.forEach(removeKey)
+    removeKey(INDEX_KEY)
+    removeKey(LEGACY_KEY)
     return null
   }
 }
@@ -87,39 +136,43 @@ const getIndex = () => {
   if (str) {
     try {
       const parsed = JSON.parse(str)
-      if (parsed && typeof parsed === 'object' && parsed.hashes) {
+      if (parsed && typeof parsed === 'object' && typeof parsed.version === 'string') {
         index = parsed
+        indexPersisted = true
         return index
       }
     } catch (err) {
       console.error(err)
     }
   }
-  index = migrateLegacy()
-  if (index) return index
+  const migrated = migrateLegacy()
+  if (migrated) {
+    index = migrated
+    indexPersisted = true
+    return index
+  }
   // 索引缺失或损坏、且无法从旧单值缓存迁移：清掉全部数据键，
   // 否则会留下永远读不到的孤儿值白占配额。
   removeAll()
-  index = { version: config.version, hashes: {} }
+  index = { version: config.version }
   return index
 }
+
+const isStaleIndex = (idx) => isNewVersion(config.version, idx.version)
 
 const getLocalData = async (type) => {
   if (ENVIRONMENT === 'development') return false
   const idx = getIndex()
-  if (isNewVersion(config.version, idx.version)) {
+  if (isStaleIndex(idx)) {
     removeAll()
     return false
   }
   const { hashes } = await getHash
-  const key = hashKeyOf(type)
-  const savedHash = idx.hashes[key]
-  if (!savedHash || savedHash !== hashes[key]) {
-    idx.hashes[key] = hashes[key]
-    return false
-  }
+  const hash = hashes?.[hashKeyOf(type)]
+  // 没有 manifest hash 的键（story-ai.json）拼不出键名，与旧实现一样永不缓存。
+  if (!hash) return false
   try {
-    return localStorage.getItem(DATA_PREFIX + type) || false
+    return localStorage.getItem(valueKeyOf(type, hash)) || false
   } catch (err) {
     console.error(err)
     return false
@@ -130,26 +183,31 @@ const setLocalData = (type, value) => {
   if (ENVIRONMENT === 'development') return false
   // 缓存空值会让下次读取拿到字符串 "undefined" / "null" 且永不重试，宁可不写。
   if (value == null) return false
+  const hash = config.hashes?.[hashKeyOf(type)]
+  if (!hash) return false
   const idx = getIndex()
-  const key = hashKeyOf(type)
-  const valueKey = DATA_PREFIX + type
+  if (isStaleIndex(idx)) {
+    removeAll()
+    return false
+  }
+  // 索引必须先落盘：否则值键写进去也读不到（下次 getIndex 拿不到有效索引会清空全部数据）。
+  if (!indexPersisted) {
+    try {
+      localStorage.setItem(INDEX_KEY, JSON.stringify(idx))
+      indexPersisted = true
+    } catch (err) {
+      console.error(err)
+      return false
+    }
+  }
+  const key = valueKeyOf(type, hash)
   try {
-    localStorage.setItem(valueKey, value)
+    localStorage.setItem(key, value)
   } catch (err) {
     console.error(err)
     return false
   }
-  const newHash = config.hashes?.[key]
-  if (newHash) idx.hashes[key] = newHash
-  try {
-    localStorage.setItem(INDEX_KEY, JSON.stringify(idx))
-  } catch (err) {
-    console.error(err)
-    // 索引没落盘就等于没缓存：删掉刚写入的值，避免留下索引不认的孤儿值。
-    // 内存索引仍记着该 hash，但值已不存在，getLocalData 会返回 false 并重新拉取。
-    try { localStorage.removeItem(valueKey) } catch (e) {}
-    return false
-  }
+  removeStale(type, key)
   return true
 }
 
