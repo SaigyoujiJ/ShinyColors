@@ -42,9 +42,11 @@ const getLocalConfig = () => {
     }
   })
 
-  if (DEV & ENVIRONMENT === 'development') {
-    config.origin = 'http://localhost:15944'
-  }
+  // 不要把开发构建的数据源指向 http://localhost:15944：本仓库不包含也不发布译文数据，
+  // script/server.js 只提供 dist/ 下的用户脚本，没有 manifest.json 与 data/，
+  // 缓存为空的干净克隆上 pnpm dev / pnpm dev-text 会因拉不到 manifest 而翻译初始化失败。
+  // dev 构建保留上游数据源；需要临时换源时用菜单「修改数据源」（dev 下不持久化，
+  // 避免把开发用的 origin 写进 sczh:setting 影响正式构建）。
   if (DEV) {
     config.dev = true
   }
