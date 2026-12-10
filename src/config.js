@@ -1,6 +1,4 @@
-import isString from 'lodash/isString'
-import isBoolean from 'lodash/isBoolean'
-import isPlainObject from 'lodash/isPlainObject'
+import { isString, isBoolean, isPlainObject } from './utils/is'
 import { version } from '../package.json'
 import autoResize from './utils/autoResize'
 import openLLMPanel from './utils/llmPanel'

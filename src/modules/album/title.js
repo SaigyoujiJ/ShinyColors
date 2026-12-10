@@ -2,7 +2,7 @@ import getTitle from '../../store/title'
 import { getIdolName } from '../../store/name'
 import { replaceItem } from '../../utils/replaceText'
 import { replaceWrap, log } from '../../utils/index'
-import isString from 'lodash/isString'
+import { isString } from '../../utils/is'
 import config from '../../config'
 import { router } from '../request'
 
