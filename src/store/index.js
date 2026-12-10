@@ -73,58 +73,6 @@ const removeStale = (type, keepKey) => {
   })
 }
 
-/**
- * 一次性把旧的单值缓存拆成「索引 + 每文件一个键」。
- * 任何一步失败都整体回滚，并删掉旧单值——迁移失败后 getIndex() 会缓存空索引，
- * 旧值再也读不到，留着只会白占约 717 KB 配额，让导致失败的那个配额问题持续存在。
- * 数据可从 CDN 重新拉取，代价只是一次重新下载。
- */
-const migrateLegacy = () => {
-  let str
-  try {
-    str = localStorage.getItem(LEGACY_KEY)
-  } catch (err) {
-    return null
-  }
-  if (!str) return null
-  let legacy
-  try {
-    legacy = JSON.parse(str)
-  } catch (err) {
-    removeKey(LEGACY_KEY)
-    return null
-  }
-  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy) || typeof legacy.version !== 'string') {
-    removeKey(LEGACY_KEY)
-    return null
-  }
-  const legacyHashes = legacy.hashes && typeof legacy.hashes === 'object' ? legacy.hashes : {}
-  const written = []
-  try {
-    Object.keys(legacy).forEach(type => {
-      if (type === 'hashes' || type === 'version') return
-      const hash = legacyHashes[hashKeyOf(type)]
-      const value = legacy[type]
-      // 旧实现只在 hash 命中时才返回缓存，没有 hash 的键（story-ai.json）从未被读到；
-      // 非字符串值说明缓存已损坏。两者都不迁移，让读取路径重新拉取。
-      if (!hash || typeof value !== 'string') return
-      const key = valueKeyOf(type, hash)
-      localStorage.setItem(key, value)
-      written.push(key)
-    })
-    const migrated = { version: legacy.version }
-    localStorage.setItem(INDEX_KEY, JSON.stringify(migrated))
-    localStorage.removeItem(LEGACY_KEY)
-    return migrated
-  } catch (err) {
-    console.error(err)
-    written.forEach(removeKey)
-    removeKey(INDEX_KEY)
-    removeKey(LEGACY_KEY)
-    return null
-  }
-}
-
 const getIndex = () => {
   if (index) return index
   let str = null
@@ -145,14 +93,13 @@ const getIndex = () => {
       console.error(err)
     }
   }
-  const migrated = migrateLegacy()
-  if (migrated) {
-    index = migrated
-    indexPersisted = true
-    return index
-  }
-  // 索引缺失或损坏、且无法从旧单值缓存迁移：清掉全部数据键，
-  // 否则会留下永远读不到的孤儿值白占配额。
+  // 索引缺失或损坏：清掉全部数据键（含上一版布局的 sczh:data 单值），按需重新拉取。
+  //
+  // 刻意不迁移旧缓存。上一版的 getLocalData 在 hash 失配时会先把新 hash 记进内存索引
+  // 再返回 false，而 setLocalData 持久化的是整个 data——若拉取中断（网络失败、页面关闭、
+  // 配额超限）后另一文件写入成功，旧 CSV 就会顶着新 hash 落盘，此后一直被当成最新命中。
+  // 这份脏数据无法在读取侧自证，迁移只会把它带进新布局长期生效。
+  // 译文缓存可从上游重新拉取，代价只是一次全量下载。
   removeAll()
   index = { version: config.version }
   return index

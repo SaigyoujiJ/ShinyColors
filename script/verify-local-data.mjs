@@ -2,8 +2,8 @@
  * 本地数据缓存（src/store/index.js）的行为回归测试。
  *
  * 覆盖：全新安装、值键编入 hash、hash 变更、跨标签页 manifest 快照不一致、
- * 值写入失败不产生「hash 已更新」的中间态、版本升级清空、旧单值缓存迁移、
- * 迁移失败回滚、索引损坏清理孤儿值、值写入超限、索引写入超限、不缓存空值、
+ * 值写入失败不产生「hash 已更新」的中间态、版本升级清空、升级时清空旧缓存（不迁移）、
+ * 旧版裸键布局清理、索引损坏清理孤儿值、值写入超限、索引写入超限、不缓存空值、
  * 无 manifest hash 的键永不缓存、脏缓存形状校验、累计写入字节数。
  *
  * 全部为行为断言，不含对源码文本或压缩产物的正则匹配，重构不会误报。
@@ -202,44 +202,34 @@ m = await fx.load()
 check('版本较旧返回 false', (await m.getLocalData('name')) === false)
 check('旧数据已清空', keys().length === 0, keys().join(',') || '(空)')
 
-console.log('\n[旧单值缓存迁移]')
+console.log('\n[升级时清空旧缓存，不迁移]')
 reset()
 fx = makeFixture()
-store.set('sczh:data', JSON.stringify({
-  version: '1.13.0',
-  // 旧实现的 hashes 只含 manifest 里存在的键，story-ai.json 不在其中
-  hashes: { 'name.csv': 'h1', 'type-text.csv': 'h2', 'broken.csv': 'hx' },
-  name: 'LEGACY_NAME',
-  'type-text': 'LEGACY_TT',
-  // 无 manifest hash 的键：旧实现从未读到，不应迁移
-  'story-ai.json': 'NEVER_READ',
-  // 非字符串值：缓存已损坏，不应迁移
-  broken: { not: 'a string' }
-}))
-m = await fx.load()
-check('迁移后读取命中', (await m.getLocalData('name')) === 'LEGACY_NAME')
-check('迁移后每文件独立键', store.get('sczh:data:type-text@h2') === 'LEGACY_TT')
-check('旧单值键已删除', !store.has('sczh:data'))
-check('无 hash 的键不迁移', !keys().some(k => k.includes('story-ai')), keys().join(','))
-check('非字符串值不迁移', !keys().some(k => k.includes('broken')), keys().join(','))
-check('迁移不产生多余键',
-  keys().join(',') === 'sczh:data:index,sczh:data:name@h1,sczh:data:type-text@h2', keys().join(','))
-
-console.log('\n[迁移中途失败 → 整体回滚并释放旧值]')
-reset()
-fx = makeFixture()
+// 上一版遗留的单值缓存：hashes['name.csv'] 已是当前 manifest 的 h1，值却可能是过期的。
+// 上一版 getLocalData 在 hash 失配时先更新内存索引、setLocalData 又持久化整个 data，
+// 拉取中断后旧 CSV 会顶着新 hash 落盘——这份脏数据读取侧无法自证，绝不能迁进新布局。
 store.set('sczh:data', JSON.stringify({
   version: '1.13.0',
   hashes: { 'name.csv': 'h1', 'type-text.csv': 'h2' },
-  name: 'LEGACY_NAME',
+  name: 'STALE_CSV_WITH_FRESH_HASH',
   'type-text': 'LEGACY_TT'
 }))
-failOn = 'sczh:data:type-text@h2'
 m = await fx.load()
-check('迁移失败后不返回脏数据', (await m.getLocalData('name')) === false)
-check('迁移失败后无残留半迁移键', !keys().some(k => k.startsWith('sczh:data:')), keys().join(',') || '(空)')
-check('旧单值已释放（不再白占配额）', !store.has('sczh:data'))
-failOn = null
+check('升级后读取返回 false（重新拉取，不命中旧值）', (await m.getLocalData('name')) === false)
+check('旧单值键已删除', !store.has('sczh:data'))
+check('不产生任何新键', keys().length === 0, keys().join(',') || '(空)')
+check('重新写入后正常工作', m.setLocalData('name', 'FRESH') === true &&
+  (await m.getLocalData('name')) === 'FRESH')
+
+console.log('\n[旧版裸键布局（无 @hash）同样被清空]')
+reset()
+fx = makeFixture()
+store.set(INDEX, JSON.stringify({ version: '1.13.0' }))
+store.set('sczh:data:name', 'BARE_KEY_VALUE')
+m = await fx.load()
+check('裸键不会被读到', (await m.getLocalData('name')) === false)
+m.setLocalData('name', 'FRESH')
+check('写入后裸键被清理', !store.has('sczh:data:name'), keys().join(','))
 
 console.log('\n[索引损坏 → 清理孤儿值]')
 reset()
@@ -310,7 +300,7 @@ check('新实现写入量低于旧实现的 25%', cumNew < cumOld * 0.25, `${(cu
 check('写入次数不超过文件数 + 索引（无全量重写）', writeCalls <= sizes.length + 1, `${writeCalls} 次 / ${sizes.length} 个文件`)
 
 console.log('\n[错误路径日志]')
-check('索引损坏 / 配额超限 / 迁移失败均已记录错误', loggedErrors.length >= 3, `${loggedErrors.length} 条`)
+check('索引损坏 / 配额超限均已记录错误', loggedErrors.length >= 3, `${loggedErrors.length} 条`)
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)
