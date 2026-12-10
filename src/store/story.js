@@ -1,5 +1,6 @@
 import fetchData from '../utils/fetch'
 import parseCsv from '../utils/parseCsv'
+import parseCachedMap from '../utils/parseCachedMap'
 import { getList, getLocalData, setLocalData } from './index'
 import { trimWrap, trim, uniqueStoryId } from '../utils/index'
 import config from '../config'
@@ -60,8 +61,12 @@ const parseStoryMap = (csv, isAI) => {
 
 const getStory = async (name) => {
   if (!storyIndex) {
-    const storyIndexStr = await getLocalData('story.json')
-    if (!storyIndexStr) {
+    // 缓存值必须是键值对数组；形状不合法一律当作未命中重新拉取，
+    // 否则会静默降级成空索引、整页剧情翻译消失且无任何提示。
+    const cached = parseCachedMap(await getLocalData('story.json'))
+    if (cached) {
+      storyIndex = cached
+    } else {
       const storyIndexData = await retryOnce(
         () => fetchData('/story.json'), Array.isArray, '人工译文索引 story.json'
       )
@@ -69,12 +74,6 @@ const getStory = async (name) => {
       storyIndex = new Map(ok ? storyIndexData : [])
       // JSON.stringify(Map) 会得到 '{}'，必须转成数组才能被缓存正确还原
       if (ok) setLocalData('story.json', JSON.stringify([...storyIndex]))
-    } else {
-      try {
-        storyIndex = new Map(JSON.parse(storyIndexStr))
-      } catch (e) {
-        storyIndex = new Map()
-      }
     }
   }
   if (storyIndex.has(name)) {
@@ -98,8 +97,10 @@ const getStory = async (name) => {
 
 const getAIStory = async (name) => {
   if (!aiStoryIndex) {
-    const aiStoryIndexStr = await getLocalData('story-ai.json')
-    if (!aiStoryIndexStr) {
+    const cached = parseCachedMap(await getLocalData('story-ai.json'))
+    if (cached) {
+      aiStoryIndex = cached
+    } else {
       const aiStoryIndexData = await retryOnce(
         () => fetchData(`${config.ai_host}/story.json`), Array.isArray, 'LLM 译文索引 story.json'
       )
@@ -107,12 +108,6 @@ const getAIStory = async (name) => {
       // 两次都失败时置为空索引：本页不再重复请求，但返回 false 让上层降级到实时机翻
       aiStoryIndex = new Map(ok ? aiStoryIndexData : [])
       if (ok) setLocalData('story-ai.json', JSON.stringify([...aiStoryIndex]))
-    } else {
-      try {
-        aiStoryIndex = new Map(JSON.parse(aiStoryIndexStr))
-      } catch (e) {
-        aiStoryIndex = new Map()
-      }
     }
   }
   if (aiStoryIndex.has(name)) {

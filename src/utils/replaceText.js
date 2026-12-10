@@ -1,5 +1,5 @@
 import { fixWrap } from './index'
-import isString from 'lodash/isString'
+import { isString } from './is'
 
 const autoTransCache = new Map()
 

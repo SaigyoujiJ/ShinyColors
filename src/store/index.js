@@ -4,58 +4,158 @@ import { isNewVersion, trimWrap, restoreSpace } from '../utils/'
 import parseCsv from '../utils/parseCsv'
 import sortWords from '../utils/sortWords'
 
-let data = null
+// 缓存布局：
+//   sczh:data:index          → { version }
+//   sczh:data:<type>@<hash>  → 该文件在 manifest 中对应 hash 的原文
+//
+// 旧实现把全部 CSV 原文累积在 sczh:data 一个值里，每次写入都要 JSON.stringify 整个对象
+// （21 个 CSV 依次写入时累计序列化约 10 MB）。
+//
+// hash 编入键名而不是单独存在索引里：读取时用「当前 manifest 的 hash」拼出键名，
+// 一次 getItem 同时确定值与它对应的 hash。由此避开两个问题：
+//   1. 跨标签页各持不同 manifest 快照时，一个标签页不可能读到另一个标签页为不同 hash 写入的值；
+//   2. 不存在「先更新 hash、后写值」的中间态——值写失败就是键不存在，下次自然重新拉取。
+const INDEX_KEY = 'sczh:data:index'
+const DATA_PREFIX = 'sczh:data:'
+const LEGACY_KEY = 'sczh:data'
+
+let index = null
+let indexPersisted = false
+
+const hashKeyOf = (type) => /(\.csv|\.json)/.test(type) ? type : `${type}.csv`
+
+const valueKeyOf = (type, hash) => `${DATA_PREFIX}${type}@${hash}`
+
+const listKeys = () => {
+  const keys = []
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key) keys.push(key)
+    }
+  } catch (err) {
+    console.error(err)
+  }
+  return keys
+}
+
+const removeKey = (key) => {
+  try {
+    localStorage.removeItem(key)
+  } catch (err) {
+    console.error(err)
+  }
+}
+
+const removeAll = () => {
+  index = null
+  indexPersisted = false
+  listKeys().forEach(key => {
+    if (key === LEGACY_KEY || key.startsWith(DATA_PREFIX)) removeKey(key)
+  })
+}
+
+/**
+ * 清掉同一 type 下 hash 已过期的键。hash 变化后旧键再也读不到，留着只会白占配额
+ * （每次数据更新都会泄漏一份全量数据，几次更新后就会写不进去）。
+ * 同时清掉上一版布局留下的裸键 sczh:data:<type>（无 @hash）。
+ *
+ * 取舍：两个标签页持有不同 manifest 快照时，后写入的一方会清掉另一方的键，
+ * 对方读到 miss 后重新拉取。代价是多下载一次，换来「绝不返回 hash 与值错配的数据」。
+ * 每个标签页对每个 type 只读一次 localStorage（结果进内存缓存），所以抖动有界。
+ */
+const removeStale = (type, keepKey) => {
+  const prefix = `${DATA_PREFIX}${type}@`
+  const bareKey = `${DATA_PREFIX}${type}`
+  listKeys().forEach(key => {
+    if (key === keepKey || key === INDEX_KEY) return
+    if (key === bareKey || key.startsWith(prefix)) removeKey(key)
+  })
+}
+
+const getIndex = () => {
+  if (index) return index
+  let str = null
+  try {
+    str = localStorage.getItem(INDEX_KEY)
+  } catch (err) {
+    console.error(err)
+  }
+  if (str) {
+    try {
+      const parsed = JSON.parse(str)
+      if (parsed && typeof parsed === 'object' && typeof parsed.version === 'string') {
+        index = parsed
+        indexPersisted = true
+        return index
+      }
+    } catch (err) {
+      console.error(err)
+    }
+  }
+  // 索引缺失或损坏：清掉全部数据键（含上一版布局的 sczh:data 单值），按需重新拉取。
+  //
+  // 刻意不迁移旧缓存。上一版的 getLocalData 在 hash 失配时会先把新 hash 记进内存索引
+  // 再返回 false，而 setLocalData 持久化的是整个 data——若拉取中断（网络失败、页面关闭、
+  // 配额超限）后另一文件写入成功，旧 CSV 就会顶着新 hash 落盘，此后一直被当成最新命中。
+  // 这份脏数据无法在读取侧自证，迁移只会把它带进新布局长期生效。
+  // 译文缓存可从上游重新拉取，代价只是一次全量下载。
+  removeAll()
+  index = { version: config.version }
+  return index
+}
+
+const isStaleIndex = (idx) => isNewVersion(config.version, idx.version)
 
 const getLocalData = async (type) => {
   if (ENVIRONMENT === 'development') return false
-  if (!data) {
-    try {
-      const str = localStorage.getItem('sczh:data')
-      if (!str) return false
-      data = JSON.parse(str)
-    } catch (err) {
-      console.error(err)
-      return false
-    }
-  }
-  if (isNewVersion(config.version, data.version)) {
-    data = null
-    localStorage.removeItem('sczh:data')
+  const idx = getIndex()
+  if (isStaleIndex(idx)) {
+    removeAll()
     return false
   }
-  let key = type
-  if (!/(\.csv|\.json)/.test(type)) {
-    key = `${type}.csv`
-  }
   const { hashes } = await getHash
-  const newHash = hashes[key]
-  const savedHash = data.hashes[key]
-  if (savedHash && savedHash === newHash) {
-    return data[type]
-  } else {
-    data.hashes[key] = newHash
+  const hash = hashes?.[hashKeyOf(type)]
+  // 没有 manifest hash 的键（story-ai.json）拼不出键名，与旧实现一样永不缓存。
+  if (!hash) return false
+  try {
+    return localStorage.getItem(valueKeyOf(type, hash)) || false
+  } catch (err) {
+    console.error(err)
     return false
   }
 }
 
 const setLocalData = (type, value) => {
   if (ENVIRONMENT === 'development') return false
-  if (!data || !data.hashes) data = { hashes: config.hashes, version: config.version }
-  let key = type
-  if (!/(\.csv|\.json)/.test(type)) {
-    key = `${type}.csv`
+  // 缓存空值会让下次读取拿到字符串 "undefined" / "null" 且永不重试，宁可不写。
+  if (value == null) return false
+  const hash = config.hashes?.[hashKeyOf(type)]
+  if (!hash) return false
+  const idx = getIndex()
+  if (isStaleIndex(idx)) {
+    removeAll()
+    return false
   }
-  const newHash = config.hashes[key]
-  if (newHash) {
-    data.hashes[key] = newHash
+  // 索引必须先落盘：否则值键写进去也读不到（下次 getIndex 拿不到有效索引会清空全部数据）。
+  if (!indexPersisted) {
+    try {
+      localStorage.setItem(INDEX_KEY, JSON.stringify(idx))
+      indexPersisted = true
+    } catch (err) {
+      console.error(err)
+      return false
+    }
   }
-  data[type] = value
-  const str = JSON.stringify(data)
+  const key = valueKeyOf(type, hash)
   try {
-    localStorage.setItem('sczh:data', str)
+    localStorage.setItem(key, value)
   } catch (err) {
     console.error(err)
+    return false
   }
+  removeStale(type, key)
+  return true
 }
 
 const listMap = new Map()
