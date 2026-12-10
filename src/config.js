@@ -1,6 +1,4 @@
-import isString from 'lodash/isString'
-import isBoolean from 'lodash/isBoolean'
-import isPlainObject from 'lodash/isPlainObject'
+import { isString, isBoolean, isPlainObject } from './utils/is'
 import { version } from '../package.json'
 import autoResize from './utils/autoResize'
 import openLLMPanel from './utils/llmPanel'
@@ -44,9 +42,9 @@ const getLocalConfig = () => {
     }
   })
 
-  if (DEV & ENVIRONMENT === 'development') {
-    config.origin = 'http://localhost:15944'
-  }
+  // 不要把开发构建的数据源指向 http://localhost:15944：本仓库不包含也不发布译文数据，
+  // script/server.js 只提供 dist/ 下的用户脚本，没有 manifest.json 与 data/，
+  // 缓存为空的干净克隆上 pnpm dev / pnpm dev-text 会因拉不到 manifest 而翻译初始化失败。
   if (DEV) {
     config.dev = true
   }

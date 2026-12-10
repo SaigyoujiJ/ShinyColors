@@ -1,6 +1,5 @@
 
 import { log } from '../utils/index'
-import cloneDeep from 'lodash/cloneDeep'
 import config from '../config'
 
 const logStyles = color => ([
@@ -11,11 +10,17 @@ const logStyles = color => ([
 
 const requestLog = (method, color, args, data) => {
   if (config.dev) {
-    let _data = data
+    // 打快照而非打印活引用：请求体在发出后仍可能被游戏侧重试逻辑改写，
+    // 展开 console 时会看到被改写后的值，误导排查。
+    // 用 JSON 快照代替 lodash/cloneDeep（后者独占产物约 8% 体积）；请求体必然可序列化，
+    // 序列化失败时退回活引用，绝不让日志路径抛错影响请求。
+    let snapshot = data
     if (data) {
-      _data = cloneDeep(data)
+      try {
+        snapshot = JSON.parse(JSON.stringify(data))
+      } catch (e) {}
     }
-    log(`%c${method}%c %c${args[0]}`, ...logStyles(color), args[1] || '', '\n=>', _data)
+    log(`%c${method}%c %c${args[0]}`, ...logStyles(color), args[1] || '', '\n=>', snapshot)
   }
 }
 

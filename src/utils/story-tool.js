@@ -1,4 +1,4 @@
-import debounce from 'lodash/debounce'
+import debounce from './debounce'
 import config, { saveConfig, PREVIEW_COUNT } from '../config'
 import { tryDownload } from './index'
 import CSV from 'papaparse/papaparse.min'
