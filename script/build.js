@@ -3,12 +3,13 @@ import json from '@rollup/plugin-json'
 import resolve from '@rollup/plugin-node-resolve'
 import cmjs from '@rollup/plugin-commonjs'
 import { terser } from 'rollup-plugin-terser'
-import { version } from '../package.json'
+import { version, scriptVersion } from '../package.json'
 
+// @version 独立于 package.json 的 version，避免油猴发版时触发 fetch.js 跳过本地 manifest 缓存
 const banner = `// ==UserScript==
 // @name         偶像大师ShinyColors汉化（自有 LLM 兜底版）
 // @namespace    https://github.com/SaigyoujiJ/ShinyColors
-// @version      ${version}
+// @version      ${scriptVersion || version}
 // @description  官方数据源 + 本机自有 LLM 兜底；录剧情视频到公开网站请先取得译者同意
 // @icon         https://shinycolors.enza.fun/icon_192x192.png
 // @author       biuuu (locally modified)
