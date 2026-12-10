@@ -1,4 +1,4 @@
-import isString from 'lodash/isString'
+import { isString } from './is'
 import config from '../config'
 
 const isDomain = (str) => {
