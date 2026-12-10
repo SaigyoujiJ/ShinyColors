@@ -1,4 +1,5 @@
 import transApi from '../api-comm'
+import { log } from '../../utils/index'
 
 const { api, transItem } = transApi('etc/landing-point')
 
