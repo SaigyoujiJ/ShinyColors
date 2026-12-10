@@ -21,15 +21,28 @@ npm install -g pnpm
 # 用 pnpm 安装模块
 pnpm install
 
-# 调试模式，构建一个用户脚本，并使用本地数据源
+# 调试模式：构建用户脚本并启动本地服务（http://127.0.0.1:15944）
 pnpm dev
+
+# 调试模式，并打印 updateText 收到的原始文本
+pnpm dev-text
 
 # 构建用户脚本
 pnpm build
 
-# 打包CSV和构建用户脚本，并push到当前repo的gh-pages分支
-pnpm deploy
+# 运行自有 LLM 行为回归测试
+pnpm test
 ```
+
+### 数据源
+译文数据（CSV / 字体 / 图片 / 剧情索引）全部从上游 `https://www.shiny.fun` 读取，
+本仓库不包含也不发布数据，因此没有数据打包与发布脚本。
+
+### 模块 id 排查
+`src/modules/get-module.js` 依赖上游 `manifest.json` 里的 `moduleId` 定位游戏的 webpack 模块。
+游戏改版导致翻译失效时，用 `pnpm dev` 构建后在游戏页面控制台执行 `script/searchModule.js`
+（需要 dev 构建暴露的 `unsafeWindow._require`），把输出的 id 与 `script/MODULE_ID.json`
+及上游 manifest 的 `moduleId` 对照。
 
 ## License
 The code is [MIT](https://github.com/biuuu/ShinyColors/blob/master/LICENSE) licensed,
