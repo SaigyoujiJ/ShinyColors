@@ -4,7 +4,7 @@ import showStoryTool from '../utils/story-tool'
 import getStory, { getCommStory, getAIStory } from '../store/story'
 import { storyTitle } from './album/title'
 import transSpeaker from './story/speaker'
-import autoTrans from '../utils/translation'
+import autoTrans, { hasPendingTransProgress } from '../utils/translation'
 import { requestLog } from './request'
 import { getModule } from './get-module'
 import showAiTransHint from '../utils/aiTransHint'
@@ -174,8 +174,12 @@ const transStory = async () => {
             }
             if (aiStoryMap) {
               startTrans(res, aiStoryMap, commMap)
-              // 自有 LLM 失败时进度条已被标红，这里把最终状态归位为完成
-              emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+              // 自有 LLM 失败时 end:error 已把按钮标红，这里把最终状态归位为完成。
+              // 但若有另一段剧情正在翻译，直接发 end 会提前结束它的进度显示，
+              // 那段自己的 endTransProgress 会负责归位。
+              if (!hasPendingTransProgress()) {
+                emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+              }
             } else {
               // ⑤ 彩云小译：最后兜底
               try {

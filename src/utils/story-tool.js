@@ -209,9 +209,11 @@ const showStoryTool = (storyCache) => {
     if (e.phase === 'end') {
       const failed = e.status === 'error'
       const showingDone = cont.classList.contains('trans-done')
+      const showingError = cont.classList.contains('trans-error')
       // 重复的同结果 end 不重启动画。callLLM 若已报成功，外层随后丢弃译文时
-      // 必须改成失败，不能停在「完成」。
-      if (!sawActivity && !(failed && showingDone)) return
+      // 必须改成失败，不能停在「完成」；反过来，自有 LLM 失败标红后上游
+      // 预生成译文命中，也要允许从「失败」恢复到「完成」。
+      if (!sawActivity && !(failed && showingDone) && !(!failed && showingError)) return
       sawActivity = false
       clearTimeout(restoreTimer)
       cont.classList.remove('translating', 'retrying', 'trans-done', 'trans-error')

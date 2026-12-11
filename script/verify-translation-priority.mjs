@@ -36,9 +36,12 @@ const makeFixture = () => {
   for (const rel of [
     'src/modules/story.js',
     'src/modules/story/utils.js',
-    'src/utils/translation.js',
     'src/utils/llmTransCache.js'
   ]) copyReal(rel)
+  // translation.js 追加一个测试钩子，用来模拟「另一段剧情正在翻译」
+  w('src/utils/translation.js',
+    addJsExt(fs.readFileSync(path.join(root, 'src/utils/translation.js'), 'utf8')) +
+    '\nexport const __setTransRunning = (n) => { transRunning = n }\n')
   fs.copyFileSync(
     path.join(root, 'src/utils/x64hash128.js'),
     path.join(dir, 'src/utils/x64hash128.js')
@@ -148,6 +151,7 @@ export default (text, status) => { state.hints.push({ text, status: status || 'o
     config: () => import(url('src/config.js')),
     state: () => import(url('src/state.js')),
     cache: () => import(url('src/utils/llmTransCache.js')),
+    translation: () => import(url('src/utils/translation.js')),
     story: () => import(url('src/modules/story.js'))
   }
 }
@@ -302,6 +306,27 @@ await loadStory('off', makeData())
 check('不调用模型', state.llmCalls === offCalls)
 check('不请求上游 ai', !state.order.includes('upstream'))
 check('不请求彩云', !state.order.includes('caiyun'))
+
+console.log('\n[⑩ 上游 ai 命中时若另有在途翻译，不提前结束别人的进度]')
+defaults()
+state.llmFails = true
+state.upstream = storyMapOf('上游预生成')
+const transMod = await fx.translation()
+transMod.__setTransRunning(1)
+const dConcurrent = await loadStory('concurrent', makeData())
+const ends = state.progress.filter(e => e.phase === 'end')
+check('有在途翻译时不发任何 end', ends.length === 0, JSON.stringify(ends))
+check('上游译文仍正常应用', dConcurrent[0].text === '上游预生成-1', dConcurrent[0].text)
+transMod.__setTransRunning(0)
+
+console.log('\n[⑪ 无在途翻译时，上游命中把失败态归位为完成]')
+defaults()
+state.llmFails = true
+state.upstream = storyMapOf('上游预生成')
+const dRecover = await loadStory('recover', makeData())
+check('发出 end:ok 归位', state.progress.some(e => e.phase === 'end' && e.status === 'ok'),
+  JSON.stringify(state.progress.filter(e => e.phase === 'end')))
+check('上游译文写回', dRecover[0].text === '上游预生成-1', dRecover[0].text)
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)
