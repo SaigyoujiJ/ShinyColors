@@ -9,8 +9,10 @@
  *  - 键名绑定全部输入（原文逐句 / 模型配置 / 插件版本 / 上游词表版本），
  *    任何一项变化自然 miss。不做迁移、不做就地更新——旧译文在读取侧无法
  *    自证是否与当前原文对齐，迁移只会把脏数据带进来。
- *  - 读取侧自证形状：译文数组必须与当前 textInfo 等长且逐条非空，否则
- *    一律当作未命中。宁可重翻，也不能让台词错行。
+ *  - 读取侧自证形状：译文数组必须与当前原文逐句对齐；仅对「去空白后非空」
+ *    的原文要求译文非空，空白 / 仅换行的台词原位放行。这条规则必须与
+ *    myLLM.js 的 acceptsLlmResult 完全一致，否则含空行的剧情能显示译文却
+ *    永远无法落盘缓存。任一项不满足一律当作未命中，宁可重翻也不能错行。
  *  - 没有独立索引：淘汰时扫描 localStorage 前缀，避免「索引与值不一致」
  *    带来的孤儿数据与错配（PR #10 两轮 review 的结论）。
  *  - 任何 localStorage 异常都当作未命中 / 写入失败，绝不影响翻译主流程。
@@ -18,16 +20,20 @@
 import x64hash128 from './x64hash128'
 
 const PREFIX = 'sczh:llmtrans:'
-const CACHE_VERSION = 1// 实测单段剧情译文约 5 KB（120 行 CSV 中的译文列），200 段约 1.2 MB。
+const CACHE_VERSION = 1
+// 实测单段剧情译文约 5 KB（120 行 CSV 中的译文列），200 段约 1.2 MB。
 // 现有 sczh:data:* 已占约 717 KB，两个上限共同给 localStorage 留出余量。
 const MAX_ENTRIES = 200
 const MAX_CHARS = 1000000
 
-// collectText / preFix / nounFix 用到的数据文件；上游更新后旧译文应重生成。
+// collectText / preFix / nounFix / getLLMContext 用到的数据文件；上游更新后
+// 旧译文应重生成。etc/idol-name.csv 决定 buildSpeakerRegistry / buildTermEntries
+// 注入 system prompt 的说话人注册表与术语表，漏掉会让名表更新后译文不失效。
 const WORD_HASH_KEYS = [
   'comm-story.csv',
   'type-text.csv',
   'common.csv',
+  'etc/idol-name.csv',
   'etc/noun-fix.csv',
   'etc/caiyun-prefix.csv'
 ]
@@ -52,8 +58,10 @@ const removeKey = (key) => {
  * 生成缓存指纹。
  * apiKey 刻意不纳入：换 key 不该让译文失效。
  * batchSize 只影响切批方式、不改变译文内容，也不纳入。
+ * speakerList 决定 callLLM 为本批注入哪些人物 / 术语，同一段台词换个说话人
+ * 也可能得到不同译文，因此纳入指纹。
  */
-const makeKey = ({ name, textList, llm, version, hashes }) => {
+const makeKey = ({ name, textList, speakerList, llm, version, hashes }) => {
   const c = llm || {}
   const wordHashes = WORD_HASH_KEYS.map(k => (hashes && hashes[k]) || '').join(',')
   const parts = [
@@ -61,8 +69,9 @@ const makeKey = ({ name, textList, llm, version, hashes }) => {
     String(version || ''),
     String(name || ''),
     // textList 已包含 commMap / typeTextMap 的影响，是最精确的输入指纹；
-    // 它的长度与 textInfo 一致，用作读取侧的对齐校验基准。
+    // 它的长度与 textInfo 一致，同时用作读取侧的对齐校验基准。
     JSON.stringify(textList || []),
+    JSON.stringify(speakerList || []),
     String(c.providerId || c.activeId || ''),
     String(c.baseUrl || ''),
     String(c.model || ''),
@@ -111,12 +120,26 @@ const evict = (incomingSize, excludeKey) => {
   }
 }
 
-const isValidList = (list, expectedLength) =>
-  Array.isArray(list) &&
-  list.length === expectedLength &&
-  list.every(t => typeof t === 'string' && t.trim())
+/** 与 myLLM.js 的 isBlankLine 同义。 */
+const isBlankLine = (line) => !String(line == null ? '' : line).trim()
 
-const read = (key, expectedLength) => {
+/**
+ * 必须与 myLLM.js 的 acceptsLlmResult 完全一致：空白 / 仅换行的原文原位放行，
+ * 其余每一句必须有去空白后非空的译文。source 是 collectText 产出的 textList，
+ * 长度即 textInfo.length，同时充当对齐基准。
+ * 若这里额外要求「每条都非空」，含空行的剧情能显示译文却永远写不进缓存。
+ */
+const isValidList = (list, source) =>
+  Array.isArray(list) &&
+  Array.isArray(source) &&
+  list.length === source.length &&
+  source.every((src, i) => {
+    if (isBlankLine(src)) return true
+    const text = list[i]
+    return !!(text && String(text).trim())
+  })
+
+const read = (key, source) => {
   const fullKey = PREFIX + key
   let str
   try {
@@ -131,7 +154,7 @@ const read = (key, expectedLength) => {
       removeKey(fullKey)
       return null
     }
-    if (!isValidList(rec.list, expectedLength)) {
+    if (!isValidList(rec.list, source)) {
       // 原文或词表变化导致无法对齐，复用会把译文写到错误的台词上
       removeKey(fullKey)
       return null
@@ -143,8 +166,8 @@ const read = (key, expectedLength) => {
   }
 }
 
-const write = (key, { list, hint, expectedLength }) => {
-  if (!isValidList(list, expectedLength)) return false
+const write = (key, { list, hint, source }) => {
+  if (!isValidList(list, source)) return false
   let str
   try {
     str = JSON.stringify({

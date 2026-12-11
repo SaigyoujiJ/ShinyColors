@@ -85,23 +85,26 @@ const cache = await importFresh(path.join(dirA, 'src/utils/llmTransCache.js'))
 const baseArgs = {
   name: 'game_event_communications/400107299.json',
   textList: ['こんにちは', 'ありがとう'],
+  speakerList: ['', '桜木真乃'],
   llm: {
     providerId: 'p1', baseUrl: 'https://api.example.com/v1', model: 'model-a',
     temperature: 0.3, apiKey: 'sk-secret', extraBody: { thinking: false }
   },
   version: '1.13.0',
-  hashes: { 'comm-story.csv': 'aaa', 'type-text.csv': 'bbb', 'common.csv': 'ccc', 'etc/noun-fix.csv': 'ddd', 'etc/caiyun-prefix.csv': 'eee' }
+  hashes: { 'comm-story.csv': 'aaa', 'type-text.csv': 'bbb', 'common.csv': 'ccc',
+    'etc/idol-name.csv': 'nnn', 'etc/noun-fix.csv': 'ddd', 'etc/caiyun-prefix.csv': 'eee' }
 }
 const key = cache.makeKey(baseArgs)
+const SRC = baseArgs.textList
 check('生成 32 位 hex 指纹', /^[0-9a-f]{32}$/.test(key), key)
-check('未写入时读取为 null', cache.read(key, 2) === null)
-check('写入成功', cache.write(key, { list: ['你好', '谢谢'], hint: '这段剧情由自有大模型机翻', expectedLength: 2 }) === true)
-const hit = cache.read(key, 2)
+check('未写入时读取为 null', cache.read(key, SRC) === null)
+check('写入成功', cache.write(key, { list: ['你好', '谢谢'], hint: '这段剧情由自有大模型机翻', source: SRC }) === true)
+const hit = cache.read(key, SRC)
 check('写入后命中', !!hit && hit.list.join('|') === '你好|谢谢')
 check('hint 原样保留', !!hit && hit.hint === '这段剧情由自有大模型机翻')
 check('命中不产生写入（FIFO 零写入）', (() => {
   const before = storage._state.writes
-  cache.read(key, 2)
+  cache.read(key, SRC)
   return storage._state.writes === before
 })())
 
@@ -116,35 +119,50 @@ check('baseUrl 变化 → 不同 key', diffLlm({ baseUrl: 'https://other.example
 check('temperature 变化 → 不同 key', diffLlm({ temperature: 0.7 }) !== key)
 check('extraBody 变化 → 不同 key', diffLlm({ extraBody: { thinking: true } }) !== key)
 check('词表 hash 变化 → 不同 key', diff({ hashes: { ...baseArgs.hashes, 'etc/noun-fix.csv': 'fff' } }) !== key)
+check('角色名表 hash 变化 → 不同 key', diff({ hashes: { ...baseArgs.hashes, 'etc/idol-name.csv': 'fff' } }) !== key)
+check('说话人列表变化 → 不同 key', diff({ speakerList: ['', '八宮めぐる'] }) !== key)
 check('apiKey 变化 → 同一 key（换 key 不该重翻）', diffLlm({ apiKey: 'sk-rotated' }) === key)
 
 console.log('\n[缓存模块：读取侧自证形状，防台词错行]')
-check('期望长度不匹配 → 拒绝复用', cache.read(key, 3) === null)
+check('期望长度不匹配 → 拒绝复用', cache.read(key, ['甲', '乙', '丙']) === null)
 check('长度不匹配时删除脏键', !storage.keys().includes(PREFIX + key))
-cache.write(key, { list: ['你好', '谢谢'], hint: 'h', expectedLength: 2 })
+cache.write(key, { list: ['你好', '谢谢'], hint: 'h', source: SRC })
 storage._map.set(PREFIX + 'corrupt', '{not json')
-check('非法 JSON → 返回 null 并删除', cache.read('corrupt', 1) === null && !storage.keys().includes(PREFIX + 'corrupt'))
+check('非法 JSON → 返回 null 并删除', cache.read('corrupt', ['甲']) === null && !storage.keys().includes(PREFIX + 'corrupt'))
 storage._map.set(PREFIX + 'empty', JSON.stringify({ v: 1, ts: 1, hint: 'h', list: ['有译文', '  '] }))
-check('译文含空白项 → 返回 null 并删除', cache.read('empty', 2) === null && !storage.keys().includes(PREFIX + 'empty'))
+check('译文含空白项 → 返回 null 并删除', cache.read('empty', SRC) === null && !storage.keys().includes(PREFIX + 'empty'))
 storage._map.set(PREFIX + 'oldver', JSON.stringify({ v: 99, ts: 1, hint: 'h', list: ['a', 'b'] }))
-check('缓存格式版本不匹配 → 返回 null 并删除', cache.read('oldver', 2) === null && !storage.keys().includes(PREFIX + 'oldver'))
+check('缓存格式版本不匹配 → 返回 null 并删除', cache.read('oldver', SRC) === null && !storage.keys().includes(PREFIX + 'oldver'))
 check('getItem 抛错 → 返回 null 不抛', (() => {
   storage._state.blockGet = true
   let r
-  try { r = cache.read(key, 2) } catch (e) { r = 'THREW' }
+  try { r = cache.read(key, SRC) } catch (e) { r = 'THREW' }
   storage._state.blockGet = false
   return r === null
 })())
 
+console.log('\n[缓存模块：含空白 / 仅换行台词，校验规则与 acceptsLlmResult 一致]')
+const BLANK_SRC = ['こんにちは', '\n', ' ', 'ありがとう']
+const blankKey = cache.makeKey({ ...baseArgs, textList: BLANK_SRC, speakerList: ['', '', '', ''] })
+check('空白台词对应的空译文允许写入',
+  cache.write(blankKey, { list: ['你好', null, '', '谢谢'], hint: 'h', source: BLANK_SRC }) === true)
+const blankHit = cache.read(blankKey, BLANK_SRC)
+check('空白台词对应的空译文允许命中', !!blankHit && blankHit.list.length === 4)
+check('命中译文逐句对齐不错行', !!blankHit && blankHit.list[0] === '你好' && blankHit.list[3] === '谢谢')
+check('非空原文对应空译文仍被拒绝',
+  cache.write('blankbad', { list: ['你好', '', '', ''], hint: 'h', source: BLANK_SRC }) === false)
+check('空白台词但译文数量不对仍被拒绝',
+  cache.write('blanklen', { list: ['你好', ''], hint: 'h', source: BLANK_SRC }) === false)
+
 console.log('\n[缓存模块：写入校验与配额异常]')
-check('list 长度不匹配 → 拒绝写入', cache.write('badlen', { list: ['只有一条'], hint: 'h', expectedLength: 2 }) === false)
-check('list 含空串 → 拒绝写入', cache.write('badval', { list: ['有', ''], hint: 'h', expectedLength: 2 }) === false)
+check('list 长度不匹配 → 拒绝写入', cache.write('badlen', { list: ['只有一条'], hint: 'h', source: SRC }) === false)
+check('list 含空串 → 拒绝写入', cache.write('badval', { list: ['有', ''], hint: 'h', source: SRC }) === false)
 check('被拒绝的写入不落盘', !storage.keys().some(k => k.includes('badlen') || k.includes('badval')))
 check('配额写入失败后清旧键重试成功', (() => {
   storage._state.failNextSet = true
-  const ok = cache.write('retry', { list: ['甲', '乙'], hint: 'h', expectedLength: 2 })
+  const ok = cache.write('retry', { list: ['甲', '乙'], hint: 'h', source: SRC })
   // 第一次失败后模块会清掉本层旧键重试，应最终成功
-  return ok === true && !!cache.read('retry', 2)
+  return ok === true && !!cache.read('retry', SRC)
 })())
 
 console.log('\n[缓存模块：淘汰与 clear 隔离]')
@@ -153,7 +171,7 @@ const many = []
 for (let i = 0; i < 205; i++) {
   const k = cache.makeKey({ ...baseArgs, name: 'story-' + i })
   many.push(k)
-  cache.write(k, { list: ['译文甲', '译文乙'], hint: 'h', expectedLength: 2 })
+  cache.write(k, { list: ['译文甲', '译文乙'], hint: 'h', source: SRC })
 }
 const survivors = many.filter(k => storage.keys().includes(PREFIX + k))
 check('条数上限生效（不超过 200）', storage.keys().filter(k => k.startsWith(PREFIX)).length <= 200,
@@ -200,7 +218,7 @@ export const state = {
   w('src/utils/fetch.js', `export const fetchInfo = { data: {
   trans_api: 'caiyun',
   hashes: { 'comm-story.csv': 'aaa', 'type-text.csv': 'bbb', 'common.csv': 'ccc',
-            'etc/noun-fix.csv': 'ddd', 'etc/caiyun-prefix.csv': 'eee' }
+            'etc/idol-name.csv': 'nnn', 'etc/noun-fix.csv': 'ddd', 'etc/caiyun-prefix.csv': 'eee' }
 } }`)
   w('src/store/text-fix.js', `
 export const getNounFix = async () => new Map()
@@ -243,11 +261,14 @@ export const callLLM = async (lines) => {
   state.llmCalls++
   state.order.push('llm')
   if (state.llmFails) return []
-  return lines.map((l, i) => '译文' + i + ':' + l)
+  // 与真实的 callLLM 一致：空白 / 仅换行的原文原位保留（返回空串）
+  return lines.map((l, i) => String(l == null ? '' : l).trim() ? '译文' + i + ':' + l : '')
 }
 export const emitLLMProgress = () => {}
+// 与真实的 myLLM.acceptsLlmResult 一致：空白 / 仅换行的原文原位放行
 export const acceptsLlmResult = (list, src) =>
-  Array.isArray(list) && list.length === src.length && list.every((t) => t && String(t).trim())
+  Array.isArray(list) && Array.isArray(src) && list.length === src.length &&
+  src.every((s, i) => String(s == null ? '' : s).trim() ? !!(list[i] && String(list[i]).trim()) : true)
 export const SYSTEM_PROMPT = 'test'
 `)
   w('src/utils/llmPrompt.js', `
@@ -435,6 +456,93 @@ await t.default(makeData(), NAME)
 check('清除后同一段剧情重新调用模型', state.llmCalls === callsBeforeManual + 1,
   `${callsBeforeManual} → ${state.llmCalls}`)
 check('重新翻译后缓存再次落盘', countKeys() === 1, `${countKeys()} 条`)
+
+console.log('\n[接线：同页不刷新（SPA）时内存缓存不得误命中]')
+bCache.clear()
+state.model = 'model-a'
+state.llmEnabled = true
+state.llmFails = false
+state.caiyunFails = true
+const tSame = await fx.loadTranslation()
+const SAME = 'same-page-story.json'
+const callsSame0 = state.llmCalls
+await tSame.default(makeData(), SAME)
+check('同页首次翻译调用模型', state.llmCalls === callsSame0 + 1)
+
+// ① 不刷新切换模型：内存缓存只以 storyKey 为键时会直接返回旧模型译文
+state.model = 'model-b'
+state.order.length = 0
+const callsSame1 = state.llmCalls
+await tSame.default(makeData(), SAME)
+check('同页切换模型 → 重新调用模型', state.llmCalls === callsSame1 + 1,
+  `${callsSame1} → ${state.llmCalls}`)
+check('同页切换模型时只走自有 LLM', state.order.join(',') === 'llm', state.order.join(','))
+
+// ② 不刷新改原文
+state.model = 'model-a'
+state.order.length = 0
+const callsSame2 = state.llmCalls
+await tSame.default(makeData().map(item => ({ ...item, text: item.text + '!' })), SAME)
+check('同页改原文 → 重新调用模型', state.llmCalls === callsSame2 + 1)
+
+// ③ 彩云成功后再启用自有 LLM，engines:['llm'] 不得命中彩云内存结果
+state.llmFails = true
+state.caiyunFails = false
+const CAIYUN_SAME = 'same-page-caiyun.json'
+state.order.length = 0
+await tSame.default(makeData(), CAIYUN_SAME)
+check('彩云兜底成功并写入 data', state.order.join(',') === 'llm,caiyun', state.order.join(','))
+state.llmFails = false
+state.caiyunFails = true
+state.order.length = 0
+const callsSame3 = state.llmCalls
+const dSameLlm = makeData()
+check('engines=[llm] 返回成功', await tSame.default(dSameLlm, CAIYUN_SAME, false, false, { engines: ['llm'] }) === true)
+check('彩云结果不串扰自有 LLM 层', state.llmCalls === callsSame3 + 1,
+  `${callsSame3} → ${state.llmCalls}`)
+check('译文来自自有大模型', dSameLlm[0].text.startsWith('译文0:'), dSameLlm[0].text)
+
+console.log('\n[接线：取消启用自有 LLM 后不命中旧缓存，dev 下两级缓存都跳过]')
+bCache.clear()
+const tEnabled = await fx.loadTranslation()
+const DISABLED = 'disabled-story.json'
+await tEnabled.default(makeData(), DISABLED)
+const keysDisabled = countKeys()
+check('自有 LLM 译文已落盘', keysDisabled === 1, `${keysDisabled} 条`)
+state.llmEnabled = false
+state.caiyunFails = false
+state.order.length = 0
+const dDisabled = makeData()
+await tEnabled.default(dDisabled, DISABLED)
+check('禁用后不命中旧的本地缓存', state.order.join(',') === 'caiyun', state.order.join(','))
+check('禁用后译文来自彩云', dDisabled[0].text.startsWith('CY:'), dDisabled[0].text)
+check('禁用后缓存条数不变', countKeys() === keysDisabled)
+
+state.llmEnabled = true
+state.caiyunFails = true
+config.dev = true
+state.order.length = 0
+const callsDev = state.llmCalls
+await tEnabled.default(makeData(), DISABLED)
+check('dev 下既不读磁盘也不读内存缓存', state.llmCalls === callsDev + 1)
+config.dev = false
+
+console.log('\n[接线：含空白 / 仅换行台词的剧情可以缓存]')
+bCache.clear()
+const BLANK_NAME = 'blank-line-story.json'
+const makeBlankData = () => [
+  { text: 'こんにちは', speaker: '' },
+  { text: '\n', speaker: '' },
+  { text: 'ありがとう', speaker: '' }
+]
+const tBlank = await fx.loadTranslation()
+const beforeBlank = countKeys()
+check('含空白台词的剧情翻译成功', await tBlank.default(makeBlankData(), BLANK_NAME) === true)
+check('含空白台词的剧情成功落盘', countKeys() === beforeBlank + 1, `${countKeys()} 条`)
+const tBlank2 = await reloadPage()
+const callsBlank = state.llmCalls
+await tBlank2.default(makeBlankData(), BLANK_NAME)
+check('重载后仍命中缓存，不重复调用模型', state.llmCalls === callsBlank)
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)

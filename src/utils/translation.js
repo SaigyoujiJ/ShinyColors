@@ -130,7 +130,7 @@ const llmTrans = async (source, speakers = []) => {
     const context = await getLLMContext()
     const trans = await callLLM(source, Object.assign({}, context, { speakers }))
     if (!Array.isArray(trans) || trans.length !== source.length) {
-      console.warn('[sczh][LLM] 译文行数与原文不一致，放弃本次兜底', {
+      console.warn('[sczh][LLM] 译文行数与原文不一致，放弃本次翻译', {
         expected: source.length,
         received: Array.isArray(trans) ? trans.length : 'not-array',
         hint: '失败批次与原文行范围见上方 [sczh][LLM] 日志'
@@ -205,6 +205,8 @@ const endTransProgress = (status, message) => {
   transRunning = Math.max(0, transRunning - 1)
   if (transRunning === 0) emitLLMProgress({ phase: 'end', status, current: 0, total: 0, message })
 }
+/** 是否还有其它在途翻译：story.js 用它避免上游译文命中时提前结束别人的进度。 */
+const hasPendingTransProgress = () => transRunning > 0
 
 /**
  * 机翻主流程。
@@ -233,28 +235,56 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
   // 都重新调用模型。只有名字是稳定字符串的场景可持久化（type-text 的 name
   // 本身就是原文拼接）；以数组对象为 key 时无法稳定复现，跳过。
   // dev 构建不缓存：调 prompt / 换模型时需要每次真实看到新译文。
-  const useLlmCache = enableLlm && transEnabled && typeof storyKey === 'string' && !config.dev
-  const llmCfg = useLlmCache ? readConfig() : null
-  const llmCacheKey = useLlmCache ? makeLlmCacheKey({
+  const llmCfg = transEnabled && enableLlm ? readConfig() : null
+  const llmEnabled = !!(llmCfg && llmCfg.enabled)
+  // 取消勾选「启用自有 LLM」后既不能读磁盘缓存，也不能读内存缓存：用户期望
+  // 走上游预生成或彩云，而不是继续显示旧的自有大模型译文。
+  const canCache = transEnabled && !config.dev && typeof storyKey === 'string'
+  const keyArgs = canCache ? {
     name: storyKey,
     textList,
-    llm: llmCfg,
+    speakerList,
     version: config.version,
     hashes: fetchInfo.data?.hashes
-  }) : null
+  } : null
+  const llmCacheKey = canCache && llmEnabled
+    ? makeLlmCacheKey(Object.assign({}, keyArgs, { llm: llmCfg }))
+    : null
+  // 不带模型配置的输入指纹，供彩云内存缓存绑定原文 / 说话人 / 词表版本。
+  const inputKey = canCache ? makeLlmCacheKey(Object.assign({}, keyArgs, { llm: null })) : null
 
-  let cached = transEnabled ? memGet(storyKey) : null
-  if (!cached && llmCacheKey) {
-    const hit = readLlmCache(llmCacheKey, textInfo.length)
+  // 内存缓存必须与磁盘缓存一样按「引擎 + 指纹」隔离：游戏是 SPA，同页内切换
+  // 模型、改 temperature / extraBody、改原文都可能发生，只用 storyKey 会返回
+  // 旧译文；彩云结果也绝不能被随后 engines:['llm'] 的调用命中。
+  // dev 下 canCache 为 false，两级缓存的读写都跳过。
+  const memKeys = []
+  if (llmCacheKey) memKeys.push({ key: `llm:${llmCacheKey}`, source: 'llm' })
+  if (enableCaiyun && inputKey) memKeys.push({ key: `caiyun:${inputKey}`, source: 'caiyun' })
+
+  let cached = null
+  let cacheSource = 'none'
+  for (const item of memKeys) {
+    const hit = memGet(item.key)
     if (hit) {
-      cached = memSet(storyKey, { list: hit.list, hint: `${hit.hint}（本地缓存）`, status: 'ok' })
+      cached = hit
+      cacheSource = item.source
+      break
+    }
+  }
+  if (!cached && llmCacheKey) {
+    const hit = readLlmCache(llmCacheKey, textList)
+    if (hit) {
+      cached = memSet(`llm:${llmCacheKey}`, {
+        list: hit.list, hint: `${hit.hint}（本地缓存）`, status: 'ok'
+      })
+      cacheSource = 'llm'
     }
   }
   const hasCache = !!cached
   let fixedTransList = []
   let transHint = ''
   let transStatus = 'ok'
-  let transSource = hasCache ? 'llm' : 'none'
+  let transSource = cacheSource === 'llm' ? 'llm' : 'none'
 
   if (hasCache) {
     fixedTransList = cached.list
@@ -334,15 +364,18 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
 
     // 失败结果不入缓存：下次进入该剧情仍会重新尝试，避免一次抖动锁死整段
     if (transStatus === 'ok' && fixedTransList.length) {
-      memSet(storyKey, { list: fixedTransList, hint: transHint, status: transStatus })
-      // 只持久化自有大模型的成功译文：彩云走上游共享通道，不消耗用户 token；
-      // 失败结果也不写，避免一次抖动锁死整段。
+      const entry = { list: fixedTransList, hint: transHint, status: transStatus }
       if (transSource === 'llm' && llmCacheKey) {
+        memSet(`llm:${llmCacheKey}`, entry)
+        // 只持久化自有大模型的成功译文：彩云走上游共享通道，不消耗用户 token。
+        // source 传原文逐句，让写入校验与 acceptsLlmResult 使用同一套规则。
         writeLlmCache(llmCacheKey, {
           list: fixedTransList,
           hint: transHint,
-          expectedLength: textInfo.length
+          source: textList
         })
+      } else if (transSource === 'caiyun' && enableCaiyun && inputKey) {
+        memSet(`caiyun:${inputKey}`, entry)
       }
     }
   }
@@ -392,4 +425,5 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
   return true
 }
 
+export { hasPendingTransProgress }
 export default autoTrans
