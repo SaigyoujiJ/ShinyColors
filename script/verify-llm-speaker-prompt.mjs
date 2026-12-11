@@ -228,7 +228,10 @@ const transSrc = read('src/utils/translation.js')
 const llmSrc = read('src/utils/myLLM.js')
 const panelSrc = read('src/utils/llmPanel.js')
 check('collectText 产出 speakerList', /speakerList\.push\(/.test(transSrc))
-check('两处 llmTrans 都传 speakerList', (transSrc.match(/llmTrans\(fixedTextList, speakerList\)/g) || []).length === 2)
+const llmTransCalls = transSrc.match(/llmTrans\([^)]*\)/g) || []
+check('每处 llmTrans 都传 speakerList',
+  llmTransCalls.length > 0 && llmTransCalls.every(s => s.includes('speakerList')),
+  `${llmTransCalls.length} 处`)
 check('装配层构建注册表与术语表', transSrc.includes('buildSpeakerRegistry') && transSrc.includes('buildTermEntries'))
 check('myLLM 逐批构造 system', /const system = buildSystemPrompt\(/.test(llmSrc))
 check('注入只取本批 speakers', /ctx\.speakers\[item\.index\]/.test(llmSrc))

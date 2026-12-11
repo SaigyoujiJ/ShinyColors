@@ -8,6 +8,7 @@ import {
   THINK_OFF_PRESETS, DEFAULT_EXTRA_BODY,
   BATCH_SIZE, MIN_BATCH_SIZE, MAX_BATCH_SIZE, BATCH_SIZE_PRESETS
 } from './myLLM'
+import { clear as clearTransCache } from './llmTransCache'
 
 const html = `
   <style>
@@ -105,10 +106,11 @@ const html = `
       </div>
       <div class="sczh-llm-row sczh-llm-checks">
         <label><input id="sczh-llm-enabled" type="checkbox"> 启用自有 LLM</label>
-        <label><input id="sczh-llm-skip" type="checkbox"> 跳过彩云，直接用自有 LLM</label>
+        <label><input id="sczh-llm-skip" type="checkbox"> 完全禁用彩云（默认：自有 LLM 失败后才用）</label>
       </div>
-      <div class="sczh-llm-row">
+      <div class="sczh-llm-row sczh-llm-btns">
         <button id="sczh-llm-test" type="button">测试配置</button>
+        <button id="sczh-llm-clear-cache" type="button">清除本地译文缓存</button>
       </div>
       <div id="sczh-llm-result" class="sczh-llm-result"></div>
       <div class="sczh-llm-tip">默认仅发送 OpenAI 标准字段；若模型仍在深度思考，再选择对应厂商的关闭开关。配置保存在本机，切换供应商后立即生效。</div>
@@ -344,11 +346,22 @@ const bind = () => {
     showResult({
       ok: true,
       title: '已保存',
-      detail: e.target.checked ? '已跳过彩云，自有 LLM 作为第三层。' : '保留彩云，自有 LLM 仅作兜底。'
+      detail: e.target.checked ? '已完全禁用彩云，机翻只走自有大模型。' : '自有大模型优先，失败后才用彩云兜底。'
     }, 'info')
   })
 
   $('sczh-llm-test').addEventListener('click', runTest)
+
+  $('sczh-llm-clear-cache').addEventListener('click', () => {
+    const n = clearTransCache()
+    showResult({
+      ok: true,
+      title: '已清除',
+      detail: n > 0
+        ? `已清除 ${n} 段本地保存的机翻译文，下次进入这些剧情会重新翻译。`
+        : '当前没有本地保存的机翻译文。'
+    }, 'info')
+  })
 }
 
 const insert = () => {
