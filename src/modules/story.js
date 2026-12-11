@@ -4,10 +4,11 @@ import showStoryTool from '../utils/story-tool'
 import getStory, { getCommStory, getAIStory } from '../store/story'
 import { storyTitle } from './album/title'
 import transSpeaker from './story/speaker'
-import autoTrans from '../utils/translation'
+import autoTrans, { hasPendingTransProgress } from '../utils/translation'
 import { requestLog } from './request'
 import { getModule } from './get-module'
 import showAiTransHint from '../utils/aiTransHint'
+import { emitLLMProgress } from '../utils/myLLM'
 import { setStoryMap } from './story/trackStory'
 import { hideTransCover } from '../utils/transCoverHtml'
 import { getTextTrans, getSelectTrans } from './story/utils'
@@ -133,7 +134,7 @@ const transStory = async () => {
         if (storyCache.preview.has(name)) {
           storyMap = storyCache.preview.get(name)
         } else {
-          // 人工译文层失败也吞掉异常，继续往下找 LLM 预生成译文 / 实时机翻
+          // 人工译文层失败也吞掉异常，继续往下找自有 LLM / 上游预生成译文
           try {
             storyMap = await getStory(name)
           } catch (e) {
@@ -149,21 +150,44 @@ const transStory = async () => {
         if (storyMap) {
           startTrans(res, storyMap, commMap)
         } else if (config.auto === 'on') {
-          let aiStoryMap = false
+          // ③ 自有大模型：先查本地缓存，miss 才实时调用模型。
+          // collectText 会就地替换通用译文，这一层失败必须回滚 data，否则
+          // 后面的 storyMap 查表拿到的是已被改写成中文的文本。
+          const snapshot = res.map(item => Object.assign({}, item))
+          let translated = false
           try {
-            aiStoryMap = await getAIStory(name)
+            translated = await autoTrans(res, name, false, false, {
+              engines: ['llm'],
+              silentOnFail: true
+            })
           } catch (e) {
             log(e)
           }
-          if (aiStoryMap) {
-            startTrans(res, aiStoryMap, commMap)
-          } else {
-            // LLM 预生成译文失败（含请求抛错）也继续降级到彩云 / 自有大模型
+          if (!translated) {
+            snapshot.forEach((item, i) => Object.assign(res[i], item))
+            // ④ 上游 ai 域名的一两年前预生成译文，只在自有 LLM 不可用时兜底
+            let aiStoryMap = false
             try {
-              await autoTrans(res, name)
+              aiStoryMap = await getAIStory(name)
             } catch (e) {
               log(e)
-              showAiTransHint('机翻失败：翻译流程异常', 'error')
+            }
+            if (aiStoryMap) {
+              startTrans(res, aiStoryMap, commMap)
+              // 自有 LLM 失败时 end:error 已把按钮标红，这里把最终状态归位为完成。
+              // 但若有另一段剧情正在翻译，直接发 end 会提前结束它的进度显示，
+              // 那段自己的 endTransProgress 会负责归位。
+              if (!hasPendingTransProgress()) {
+                emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+              }
+            } else {
+              // ⑤ 彩云小译：最后兜底
+              try {
+                await autoTrans(res, name, false, false, { engines: ['caiyun'] })
+              } catch (e) {
+                log(e)
+                showAiTransHint('机翻失败：翻译流程异常', 'error')
+              }
             }
           }
         } else {

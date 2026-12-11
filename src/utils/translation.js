@@ -8,6 +8,10 @@ import config from '../config'
 import caiyunApi from './caiyun'
 import showAiTransHint from '../utils/aiTransHint'
 import { readConfig, callLLM, emitLLMProgress, acceptsLlmResult } from './myLLM'
+import {
+  makeKey as makeLlmCacheKey, read as readLlmCache, write as writeLlmCache,
+  memGet, memSet
+} from './llmTransCache'
 import { buildSpeakerRegistry, buildTermEntries } from './llmPrompt'
 import retryOnce from './retry'
 
@@ -112,7 +116,7 @@ const getLLMContext = () => {
 }
 
 /**
- * 自有 LLM 兜底层。
+ * 自有 LLM 翻译层（机翻主力）。
  *
  * 旧实现复用 caiyunTrans 的 joinText/splitText/joinBr「按行」管线：句子内部
  * 换行被当成元素分隔符拆开，与 SYSTEM_PROMPT「每个元素是一句完整台词」矛盾。
@@ -126,7 +130,7 @@ const llmTrans = async (source, speakers = []) => {
     const context = await getLLMContext()
     const trans = await callLLM(source, Object.assign({}, context, { speakers }))
     if (!Array.isArray(trans) || trans.length !== source.length) {
-      console.warn('[sczh][LLM] 译文行数与原文不一致，放弃本次兜底', {
+      console.warn('[sczh][LLM] 译文行数与原文不一致，放弃本次翻译', {
         expected: source.length,
         received: Array.isArray(trans) ? trans.length : 'not-array',
         hint: '失败批次与原文行范围见上方 [sczh][LLM] 日志'
@@ -189,10 +193,7 @@ const autoWrap = (text, count) => {
   return text
 }
 
-const autoTransCache = new Map()
-
-/**
- * 整段机翻的生命周期进度（覆盖彩云与自有 LLM；批次级进度由 callLLM 发布）。
+/** 整段机翻的生命周期进度（覆盖彩云与自有 LLM；批次级进度由 callLLM 发布）。
  * 并发加载多个剧情时，只在最后一次翻译结束后收起按钮状态。
  */
 let transRunning = 0
@@ -204,30 +205,103 @@ const endTransProgress = (status, message) => {
   transRunning = Math.max(0, transRunning - 1)
   if (transRunning === 0) emitLLMProgress({ phase: 'end', status, current: 0, total: 0, message })
 }
+/** 是否还有其它在途翻译：story.js 用它避免上游译文命中时提前结束别人的进度。 */
+const hasPendingTransProgress = () => transRunning > 0
 
-const autoTrans = async (data, name, printText, skip = false) => {
-  if (!data.length) return
+/**
+ * 机翻主流程。
+ *
+ * options.engines 指定本次允许的实时引擎（按优先级顺序）：
+ *   ['llm']          自有大模型（含本地缓存），供降级链的第一段使用
+ *   ['caiyun']       彩云小译，供最后兜底使用
+ *   ['llm','caiyun'] 默认，自有 LLM 优先、彩云兜底（type-text 等非剧情路径）
+ * options.silentOnFail 为 true 时失败不弹提示，只返回 false 让上层继续降级。
+ * 成功返回 true；失败返回 false 且不修改 data（collectText 的通用译文替换除外）。
+ */
+const autoTrans = async (data, name, printText, skip = false, options = {}) => {
+  if (!data.length) return true
   const commMap = await getCommStory()
   const typeTextMap = await getTypeTextMap()
   const { textInfo, textList, speakerList } = collectText(data, commMap, typeTextMap)
-  if (!textInfo.length) return
+  if (!textInfo.length) return true
+
+  const engines = Array.isArray(options.engines) ? options.engines : ['llm', 'caiyun']
+  const enableLlm = engines.includes('llm')
+  const enableCaiyun = engines.includes('caiyun')
+  const transEnabled = config.auto === 'on' && !skip
 
   const storyKey = name || data
-  const cached = autoTransCache.get(storyKey)
+  // 内存 Map 随页面销毁；这里补一层跨页面刷新的持久化缓存，避免每次重载
+  // 都重新调用模型。只有名字是稳定字符串的场景可持久化（type-text 的 name
+  // 本身就是原文拼接）；以数组对象为 key 时无法稳定复现，跳过。
+  // dev 构建不缓存：调 prompt / 换模型时需要每次真实看到新译文。
+  const llmCfg = transEnabled && enableLlm ? readConfig() : null
+  const llmEnabled = !!(llmCfg && llmCfg.enabled)
+  // 取消勾选「启用自有 LLM」后既不能读磁盘缓存，也不能读内存缓存：用户期望
+  // 走上游预生成或彩云，而不是继续显示旧的自有大模型译文。
+  const canCache = transEnabled && !config.dev && typeof storyKey === 'string'
+  const keyArgs = canCache ? {
+    name: storyKey,
+    textList,
+    speakerList,
+    version: config.version,
+    hashes: fetchInfo.data?.hashes
+  } : null
+  const llmCacheKey = canCache && llmEnabled
+    ? makeLlmCacheKey(Object.assign({}, keyArgs, { llm: llmCfg }))
+    : null
+  // 不带模型配置的输入指纹，供彩云内存缓存绑定原文 / 说话人 / 词表版本。
+  const inputKey = canCache ? makeLlmCacheKey(Object.assign({}, keyArgs, { llm: null })) : null
+
+  // 内存缓存必须与磁盘缓存一样按「引擎 + 指纹」隔离：游戏是 SPA，同页内切换
+  // 模型、改 temperature / extraBody、改原文都可能发生，只用 storyKey 会返回
+  // 旧译文；彩云结果也绝不能被随后 engines:['llm'] 的调用命中。
+  // dev 下 canCache 为 false，两级缓存的读写都跳过。
+  const memKeys = []
+  if (llmCacheKey) memKeys.push({ key: `llm:${llmCacheKey}`, source: 'llm' })
+  if (enableCaiyun && inputKey) memKeys.push({ key: `caiyun:${inputKey}`, source: 'caiyun' })
+
+  let cached = null
+  let cacheSource = 'none'
+  for (const item of memKeys) {
+    const hit = memGet(item.key)
+    if (hit) {
+      cached = hit
+      cacheSource = item.source
+      break
+    }
+  }
+  if (!cached && llmCacheKey) {
+    const hit = readLlmCache(llmCacheKey, textList)
+    if (hit) {
+      cached = memSet(`llm:${llmCacheKey}`, {
+        list: hit.list, hint: `${hit.hint}（本地缓存）`, status: 'ok'
+      })
+      cacheSource = 'llm'
+    }
+  }
   const hasCache = !!cached
   let fixedTransList = []
   let transHint = ''
   let transStatus = 'ok'
+  let transSource = cacheSource === 'llm' ? 'llm' : 'none'
 
   if (hasCache) {
     fixedTransList = cached.list
     transHint = cached.hint
     transStatus = cached.status
-  } else {
-    const transApi = fetchInfo.data.trans_api
-    let transList = []
+  } else if (transEnabled) {
+    const transApi = fetchInfo.data?.trans_api
+    const llm = llmCfg || readConfig()
+    // trans_api 只约束彩云通道。自有 LLM 是本地配置，不该被上游 manifest
+    // 的一个字段关掉——上游把它改成别的值时自己的模型仍要能用。
+    const caiyunAvailable = enableCaiyun && transApi === 'caiyun' && !llm.skipCaiyun
+    const llmAvailable = enableLlm && llm.enabled
 
-    if (config.auto === 'on' && !skip) {
+    if (!llmAvailable && !caiyunAvailable) {
+      transStatus = 'error'
+      transHint = '机翻失败：未配置可用的翻译通道'
+    } else {
       beginTransProgress()
       try {
         // 译文必须逐句对齐且每条非空，否则视为该层失败
@@ -236,48 +310,41 @@ const autoTrans = async (data, name, printText, skip = false) => {
           list.length === textList.length &&
           list.every(t => t && String(t).trim())
 
-        if (transApi === 'caiyun') {
-          const fixedTextList = await preFix(textList)
-          const llm = readConfig()
+        let transList = []
+        const fixedTextList = await preFix(textList)
 
-          if (llm.enabled && llm.skipCaiyun) {
-            // 第三层直接换成自有大模型：失败的批已在 callLLM 内单独重试 1 次，
-            // 这里不再整段重跑，避免重复请求已成功的批
-            transList = await llmTrans(fixedTextList, speakerList)
-            if (acceptsLlmResult(transList, fixedTextList)) {
-              transHint = '这段剧情由自有大模型机翻'
-            } else {
-              transList = []
-              transHint = '机翻失败：自有大模型未返回译文（失败批次已重试 1 次）'
-              transStatus = 'error'
-            }
+        // 第一优先：自有大模型。失败的批已在 callLLM 内单独重试 1 次，
+        // 这里不再整段重跑，避免重复请求已成功的批。
+        if (llmAvailable) {
+          transList = await llmTrans(fixedTextList, speakerList)
+          if (acceptsLlmResult(transList, fixedTextList)) {
+            transHint = '这段剧情由自有大模型机翻'
+            transSource = 'llm'
           } else {
-            // 第三层仍是彩云；失败重试 1 次，仍失败才落到第四层自有大模型
-            transList = await retryOnce(
-              () => caiyunTrans(fixedTextList), isFull, '彩云小译'
-            )
-            if (isFull(transList)) {
-              transHint = '这段剧情由彩云小译机翻'
-            } else {
-              transList = []
-              if (llm.enabled) {
-                const fallback = await llmTrans(fixedTextList, speakerList)
-                if (acceptsLlmResult(fallback, fixedTextList)) {
-                  transList = fallback
-                  transHint = '这段剧情由自有大模型机翻（彩云小译失败）'
-                } else {
-                  transHint = '机翻失败：彩云小译与自有大模型均未返回译文（失败批次已重试 1 次）'
-                  transStatus = 'error'
-                }
-              } else {
-                transHint = '机翻失败：彩云小译未返回译文（已重试 1 次）'
-                transStatus = 'error'
-              }
-            }
+            transList = []
           }
-        } else {
-          transHint = '机翻失败：未配置可用的翻译通道'
+        }
+
+        // 最后兜底：彩云小译。只在自有 LLM 不可用或未返回译文时才尝试。
+        if (!transList.length && caiyunAvailable) {
+          transList = await retryOnce(() => caiyunTrans(fixedTextList), isFull, '彩云小译')
+          if (isFull(transList)) {
+            transHint = '这段剧情由彩云小译机翻'
+            transSource = 'caiyun'
+          } else {
+            transList = []
+          }
+        }
+
+        if (!transList.length) {
           transStatus = 'error'
+          if (llmAvailable && caiyunAvailable) {
+            transHint = '机翻失败：自有大模型与彩云小译均未返回译文（失败批次已重试 1 次）'
+          } else if (llmAvailable) {
+            transHint = '机翻失败：自有大模型未返回译文（失败批次已重试 1 次）'
+          } else {
+            transHint = '机翻失败：彩云小译未返回译文（已重试 1 次）'
+          }
         }
         if (!Array.isArray(transList)) transList = []
         fixedTransList = await nounFix(transList)
@@ -297,7 +364,19 @@ const autoTrans = async (data, name, printText, skip = false) => {
 
     // 失败结果不入缓存：下次进入该剧情仍会重新尝试，避免一次抖动锁死整段
     if (transStatus === 'ok' && fixedTransList.length) {
-      autoTransCache.set(storyKey, { list: fixedTransList, hint: transHint, status: transStatus })
+      const entry = { list: fixedTransList, hint: transHint, status: transStatus }
+      if (transSource === 'llm' && llmCacheKey) {
+        memSet(`llm:${llmCacheKey}`, entry)
+        // 只持久化自有大模型的成功译文：彩云走上游共享通道，不消耗用户 token。
+        // source 传原文逐句，让写入校验与 acceptsLlmResult 使用同一套规则。
+        writeLlmCache(llmCacheKey, {
+          list: fixedTransList,
+          hint: transHint,
+          source: textList
+        })
+      } else if (transSource === 'caiyun' && enableCaiyun && inputKey) {
+        memSet(`caiyun:${inputKey}`, entry)
+      }
     }
   }
   if (!hasCache && (config.dev || !name || printText)) {
@@ -311,10 +390,25 @@ const autoTrans = async (data, name, printText, skip = false) => {
     _log(text)
   }
 
-  // 只要确实尝试过机翻就提示：成功显示来源，失败显示原因（红色）
-  if (!printText && config.auto === 'on' && !skip) {
-    showAiTransHint(transHint || '这段剧情由机翻生成', transStatus)
+  // 机翻关闭（skip）：collectText 已完成通用译文替换，只需打标记。
+  // 此时不写回任何机翻译文，也不弹提示。
+  if (!transEnabled) {
+    tagStoryText(data)
+    return true
   }
+
+  const ok = transStatus === 'ok' && fixedTransList.length === textInfo.length
+  if (!ok) {
+    // 失败时既不写回也不打零宽标记：上层还要用 storyMap 路径继续降级，
+    // 把未翻译的文本标记成「已机翻」会让后续查表与重复处理判定失真。
+    if (!options.silentOnFail && !printText) {
+      showAiTransHint(transHint || '机翻失败', 'error')
+    }
+    return false
+  }
+
+  // 成功显示来源；silentOnFail 只压掉中间层的失败提示，不影响成功提示。
+  if (!printText) showAiTransHint(transHint || '这段剧情由机翻生成', 'ok')
 
   fixedTransList.forEach((trans, idx) => {
     let _trans = trans
@@ -328,6 +422,8 @@ const autoTrans = async (data, name, printText, skip = false) => {
   })
 
   tagStoryText(data)
+  return true
 }
 
+export { hasPendingTransProgress }
 export default autoTrans

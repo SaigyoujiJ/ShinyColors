@@ -11,7 +11,7 @@
     "dev": "rollup --config ./script/build.js --environment BUILD:development,DEV && npm run server",
     "dev-text": "rollup --config ./script/build.js --environment BUILD:development,DEV,TEXT && npm run server",
     "server": "node ./script/server.js",
-    "test": "node ./script/verify-local-data.mjs && node ./script/verify-llm-blank-lines.mjs && node ./script/verify-llm-speaker-prompt.mjs"
+    "test": "node ./script/verify-local-data.mjs && node ./script/verify-llm-trans-cache.mjs && node ./script/verify-translation-priority.mjs && node ./script/verify-trans-progress.mjs && node ./script/verify-llm-blank-lines.mjs && node ./script/verify-llm-speaker-prompt.mjs"
   },
   "dependencies": {
     "js-base64": "^3.7.5",

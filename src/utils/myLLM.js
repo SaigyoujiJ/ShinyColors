@@ -1,5 +1,6 @@
 /**
- * 自有 LLM 兜底翻译层。
+ * 自有 LLM 翻译层（机翻主力）。
+ * 降级顺序：人工译文 → 自有 LLM（含本地缓存）→ 上游 ai 预生成 → 彩云兜底。
  *
  * - 配置只保存在本机 localStorage（键 sczh:llm），不会写进仓库或提交。
  * - 支持多个模型供应商，切换后保存当前选择；旧版「单份配置」会自动迁移。
@@ -102,7 +103,7 @@ const defaultProvider = (patch) => Object.assign({
 
 const defaultStore = (patch) => Object.assign({
   enabled: true,
-  // false = 保留彩云作为第三层；true = 跳过彩云，自有 LLM 直接当第三层
+  // false = 自有 LLM 优先，失败后才用彩云兜底；true = 完全不用彩云
   skipCaiyun: false,
   temperature: DEFAULT_TEMPERATURE,
   batchSize: BATCH_SIZE,
@@ -357,9 +358,9 @@ const setupLLMConfig = () => {
     return false
   }
   const skip = confirm(
-    '是否跳过彩云机翻，直接使用自有 LLM？\n\n' +
-    '【确定】跳过彩云 → 自有 LLM 成为第三层\n' +
-    '【取消】保留彩云 → 彩云失败后自有 LLM 才作为第四层兜底'
+    '是否完全禁用彩云小译？\n\n' +
+    '【确定】禁用彩云 → 机翻只走自有大模型\n' +
+    '【取消】保留彩云 → 自有大模型优先，失败后才用彩云兜底'
   )
   saveConfig({
     enabled: true,
@@ -678,7 +679,7 @@ const testConfig = async () => {
     return out
   }
 
-  if (!c.enabled) return fail('自有 LLM 未启用', '当前配置已禁用自有 LLM 兜底层', '在设置中勾选「启用自有 LLM」')
+  if (!c.enabled) return fail('自有 LLM 未启用', '当前配置已禁用自有大模型翻译层', '在设置中勾选「启用自有 LLM」')
   if (!c.baseUrl) return fail('缺少 BaseURL', '当前供应商未填写接口地址', '在「编辑当前」中填写 OpenAI 兼容地址，例如 https://api.openai.com/v1')
   if (!c.model) return fail('缺少模型名', '当前供应商未填写模型名', '在「编辑当前」中填写模型名')
   const extra = parseExtraBody(c.extraBody)
