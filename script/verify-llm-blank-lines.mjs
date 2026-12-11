@@ -74,9 +74,10 @@ check('成功时 callLLM 不发 end:ok', !events.some(e => e.phase === 'end' && 
   events.map(e => `${e.phase}:${e.status}`).join(' '))
 
 const transSrc = read('src/utils/translation.js')
-check('跳过彩云的 LLM 用 acceptsLlmResult', transSrc.includes('acceptsLlmResult(transList, fixedTextList)'))
-check('彩云失败后的 LLM 兜底用 acceptsLlmResult', transSrc.includes('acceptsLlmResult(fallback, fixedTextList)'))
+check('自有 LLM 译文用 acceptsLlmResult 校验', transSrc.includes('acceptsLlmResult(transList, fixedTextList)'))
 check('彩云仍用 isFull', /retryOnce\(\s*\(\) => caiyunTrans\(fixedTextList\), isFull/.test(transSrc))
+// 引擎顺序（自有 LLM 优先于彩云）由 verify-llm-trans-cache.mjs 的行为测试覆盖；
+// 这里不再用源码文本绑定「彩云失败后 LLM 兜底」——该分支已随优先级调整移除。
 
 function loadRender () {
   const src = read('src/utils/story-tool.js')

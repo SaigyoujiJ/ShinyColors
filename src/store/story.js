@@ -42,7 +42,7 @@ const getStoryMap = (csv, isAI) => {
     }
   })
   if (isAI) {
-    storyMap.set('isAI', `这段剧情由 ${translator}(LLM) 机翻`)
+    storyMap.set('isAI', `这段剧情由上游预生成译文机翻（${translator}）`)
   }
   return storyMap
 }
@@ -105,7 +105,7 @@ const getAIStory = async (name) => {
         () => fetchData(`${config.ai_host}/story.json`), Array.isArray, 'LLM 译文索引 story.json'
       )
       const ok = Array.isArray(aiStoryIndexData)
-      // 两次都失败时置为空索引：本页不再重复请求，但返回 false 让上层降级到实时机翻
+      // 两次都失败时置为空索引：本页不再重复请求，但返回 false 让上层降级到彩云兜底
       aiStoryIndex = new Map(ok ? aiStoryIndexData : [])
       if (ok) setLocalData('story-ai.json', JSON.stringify([...aiStoryIndex]))
     }
