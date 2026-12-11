@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         偶像大师ShinyColors汉化（自有 LLM 兜底版）
 // @namespace    https://github.com/SaigyoujiJ/ShinyColors
-// @version      1.13.0.1
+// @version      1.13.0.2
 // @description  官方数据源 + 本机自有 LLM 兜底；录剧情视频到公开网站请先取得译者同意
 // @icon         https://shinycolors.enza.fun/icon_192x192.png
 // @author       biuuu (locally modified)
