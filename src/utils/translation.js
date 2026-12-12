@@ -324,23 +324,28 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
             id: `${data[index].id || `row-${index}`}:${key}`,
             name: speakerList[i], text: fixedTextList[i]
           }))
-          const partial = await options.translateCloud(name, rows, cloud, (current, total) =>
-            emitLLMProgress({ phase: 'progress', current, total, message: `云端翻译 ${current}/${total}` }))
-          const missing = rows.map((_, i) => i).filter(i => !partial[i])
+          let issue = ''
+          const partial = await options.translateCloud(name, rows, cloud, (current, total, label) =>
+            emitLLMProgress({ phase: 'progress', current: current - 1, total, message: `${label} ${current}/${total}` }),
+          reason => { if (!issue) issue = reason })
+          const missing = rows.map((_, i) => i).filter(i => partial[i] == null)
           if (missing.length && llmAvailable) {
             const speakerListForMissing = missing.map(i => speakerList[i])
             const missingText = missing.map(i => fixedTextList[i])
             const local = await llmTrans(missingText, speakerListForMissing)
-            if (local.length === missing.length) missing.forEach((i, j) => { partial[i] = local[j] })
+            if (acceptsLlmResult(local, missingText)) missing.forEach((i, j) => { partial[i] = local[j] })
           }
-          if (isFull(partial)) {
+          const remaining = missing.filter(i => partial[i] == null)
+          if (!remaining.length) {
             transList = partial
             transHint = missing.length ? '云端与本地 LLM 补译' : '私人云端译文'
             transSource = 'cloud'
-          } else if (partial.some(Boolean)) {
-            transList = partial.map((t, i) => t || fixedTextList[i])
-            transHint = '云端仅部分命中，缺失台词保留原文'
+          } else if (partial.some(t => t && t.trim())) {
+            transList = partial.map((t, i) => t ?? fixedTextList[i])
+            transHint = `云端部分命中：${remaining.length} 句保留原文${issue ? '（' + issue + '）' : ''}`
             transSource = 'partial'
+          } else {
+            transHint = issue || '云端缓存未命中'
           }
         } else if (llmAvailable) {
           transList = await llmTrans(fixedTextList, speakerList)
@@ -365,7 +370,9 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
 
         if (!transList.length) {
           transStatus = 'error'
-          if (llmAvailable && caiyunAvailable) {
+          if (cloud) {
+            transHint = '云端翻译未完成：' + (transHint || '未收到译文')
+          } else if (llmAvailable && caiyunAvailable) {
             transHint = '机翻失败：自有大模型与彩云小译均未返回译文（失败批次已重试 1 次）'
           } else if (llmAvailable) {
             transHint = '机翻失败：自有大模型未返回译文（失败批次已重试 1 次）'
@@ -382,9 +389,10 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
         throw e
       } finally {
         // 无论成功、失败还是中途抛错，都要收起按钮的「翻译中」状态
+        const partialDone = transSource === 'partial' && transStatus === 'ok'
         endTransProgress(
-          transStatus === 'ok' ? 'ok' : 'error',
-          transStatus === 'ok' ? '机翻完成' : (transHint || '机翻失败')
+          partialDone ? 'partial' : transStatus,
+          partialDone ? transHint : transStatus === 'ok' ? '机翻完成' : (transHint || '机翻失败')
         )
       }
     }

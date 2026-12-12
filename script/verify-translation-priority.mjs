@@ -352,6 +352,59 @@ check('只读模式不调用付费接口',requests.length===1 && requests[0].pat
 globalThis.testRequest=async()=>{throw Error('offline')};state.upstream=storyMapOf('不应命中');state.llmEnabled=true
 await loadStory('offline',makeData())
 check('云端失败不擅自调用本地模型或已禁用的上游',!state.order.includes('llm')&&!state.order.includes('upstream'))
+console.log('\n[云端：只有格式错误可继续后续批次，保留失败批里的已有缓存]')
+defaults()
+state.llmEnabled = false
+Object.assign(globalThis.testCloud, { allowTranslate: true, allowLocal: false, allowUpstream: false })
+const multi = Array.from({length: 33}, (_, i) => ({id: String(i+1000), speaker: i%2?'愛依':'円香', text: `原文${i}`}))
+requests.length = 0
+let damaged = true
+globalThis.testRequest = async (path, body) => {
+  requests.push({path, body})
+  if (body.lines[0].id === '1015:text' && damaged) {
+    if (path === '/v1/translate') throw Object.assign(new Error('bad'), {status:502, data:{error:'model_output',reason:'count'}})
+    return {translations: body.lines.map((_, i) => i===0 ? '旧译' : null)}
+  }
+  return {translations: body.lines.map(row => path === '/v1/lookup' ? null : '译'+row.text)}
+}
+const part = await loadStory('recover-cloud',multi)
+check('单批格式失败不熔断后续批，失败批只查缓存一次', requests.map(x=>x.path.split('/').pop()).join() === 'translate,translate,lookup,translate')
+check('按原下标合并，不用其他译文填补缺口',part[1].text==='译原文1' && part[15].text==='旧译' && part[16].text==='原文16' && part[32].text==='译原文32')
+check('诊断带批号，不含剧情正文',requests[0].body.batch===1 && requests[0].body.batches===3 && state.hints.some(h=>h.text.includes('14') && !h.text.includes('原文16')))
+check('不把部分命中显示为完整翻译',state.progress.at(-1).status==='partial')
+damaged=false;requests.length=0
+const recovered=await loadStory('recover-cloud',multi)
+check('部分命中不写整段缓存，再次进入可补全',requests.length===3 && recovered[16].text==='译原文16')
+for (const [status,error] of [[429,'quota'],[403,'readonly'],[503,'disabled'],[502,'model_failed'],[0,'network']]) {
+  requests.length=0
+  globalThis.testRequest=async(path,body)=>{
+    requests.push({path,body});if(path==='/v1/translate')throw Object.assign(new Error('stop'),{status,data:{error}})
+    return { translations: body.lines.map((_,i)=>i===0?'已有缓存':null) }
+  }
+  const cached=await loadStory('no-spend-'+status,multi)
+  check(`全局故障 ${error} 不再付费，只读后续缓存`, requests.filter(x=>x.path==='/v1/translate').length===1 && cached[30].text==='已有缓存')
+}
+requests.length=0
+globalThis.testRequest=async(path,body)=>{requests.push({path,body});return {translations:body.lines.map(r=>'译'+r.name)}}
+const blanks = [multi[0], {id:'space',speaker:'他',text:' \n '}, multi[1]]
+const spaced=await loadStory('space-cloud',blanks)
+await loadStory('space-cloud',blanks)
+check('空白不送模型、不报部分、不干扰说话人或持久化', requests.length===1 && requests[0].body.lines.length===2 && spaced[1].text===' \n ' && spaced[2].text==='译愛依')
+requests.length = 0
+globalThis.testRequest = async (path, body) => {
+  requests.push({path, body})
+  if (path === '/v1/translate') throw Object.assign(new Error('bad'), {status:502, data:{error:'model_output',reason:'invalid_json'}})
+  return {translations: body.lines.map((_, i) => i===0 ? '旧译' : null)}
+}
+await loadStory('repeated-output',multi)
+check('两批连续输出异常后停止付费',requests.filter(x=>x.path==='/v1/translate').length===2 && requests.at(-1).path==='/v1/lookup')
+requests.length=0
+globalThis.testRequest = async (path, body) => {
+  requests.push({path, body})
+  return {translations: body.lines.map(row => '译'+row.name)}
+}
+await loadStory('long-lines',multi.slice(0,3).map(r => ({...r,text:'あ'.repeat(600)})))
+check('按本地 3000 字节保护提前切批并保留角色', requests.length===3 && requests[1].body.lines[0].name===multi[1].speaker)
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)
   process.exit(1)

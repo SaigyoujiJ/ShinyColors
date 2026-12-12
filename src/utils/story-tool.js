@@ -207,7 +207,8 @@ const showStoryTool = (storyCache) => {
   }
   const renderTransProgress = (e) => {
     if (e.phase === 'end') {
-      const failed = e.status === 'error'
+      const partial = e.status === 'partial'
+      const failed = e.status === 'error' || partial
       const showingDone = cont.classList.contains('trans-done')
       const showingError = cont.classList.contains('trans-error')
       // 重复的同结果 end 不重启动画。callLLM 若已报成功，外层随后丢弃译文时
@@ -221,7 +222,7 @@ const showStoryTool = (storyCache) => {
       void cont.offsetWidth
       cont.classList.add(failed ? 'trans-error' : 'trans-done')
       cont.style.setProperty('--sczh-progress', failed ? '0%' : '100%')
-      if (textEl) textEl.textContent = failed ? '失败' : '完成'
+      if (textEl) textEl.textContent = partial ? '部分' : failed ? '失败' : '完成'
       cont.title = e.message || ''
       restoreTimer = setTimeout(restoreToolFace, 1800)
       return
