@@ -225,6 +225,7 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
   const { textInfo, textList, speakerList } = collectText(data, commMap, typeTextMap)
   if (!textInfo.length) return true
 
+  const cloud = options.cloud
   const engines = Array.isArray(options.engines) ? options.engines : ['llm', 'caiyun']
   const enableLlm = engines.includes('llm')
   const enableCaiyun = engines.includes('caiyun')
@@ -280,6 +281,9 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
       cacheSource = 'llm'
     }
   }
+  const cloudKey = cloud && inputKey ? `cloud:${inputKey}` : null
+  if (!cached && cloudKey) cached = memGet(cloudKey) || readLlmCache(cloudKey, textList)
+  if (cached && !cached.status) cached = { ...cached, status: 'ok' }
   const hasCache = !!cached
   let fixedTransList = []
   let transHint = ''
@@ -296,9 +300,9 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
     // trans_api 只约束彩云通道。自有 LLM 是本地配置，不该被上游 manifest
     // 的一个字段关掉——上游把它改成别的值时自己的模型仍要能用。
     const caiyunAvailable = enableCaiyun && transApi === 'caiyun' && !llm.skipCaiyun
-    const llmAvailable = enableLlm && llm.enabled
+    const llmAvailable = enableLlm && llm.enabled && (!cloud || cloud.allowLocal)
 
-    if (!llmAvailable && !caiyunAvailable) {
+    if (!cloud && !llmAvailable && !caiyunAvailable) {
       transStatus = 'error'
       transHint = '机翻失败：未配置可用的翻译通道'
     } else {
@@ -315,7 +319,30 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
 
         // 第一优先：自有大模型。失败的批已在 callLLM 内单独重试 1 次，
         // 这里不再整段重跑，避免重复请求已成功的批。
-        if (llmAvailable) {
+        if (cloud) {
+          const rows = textInfo.map(({ index, key }, i) => ({
+            id: `${data[index].id || `row-${index}`}:${key}`,
+            name: speakerList[i], text: fixedTextList[i]
+          }))
+          const partial = await options.translateCloud(name, rows, cloud, (current, total) =>
+            emitLLMProgress({ phase: 'progress', current, total, message: `云端翻译 ${current}/${total}` }))
+          const missing = rows.map((_, i) => i).filter(i => !partial[i])
+          if (missing.length && llmAvailable) {
+            const speakerListForMissing = missing.map(i => speakerList[i])
+            const missingText = missing.map(i => fixedTextList[i])
+            const local = await llmTrans(missingText, speakerListForMissing)
+            if (local.length === missing.length) missing.forEach((i, j) => { partial[i] = local[j] })
+          }
+          if (isFull(partial)) {
+            transList = partial
+            transHint = missing.length ? '云端与本地 LLM 补译' : '私人云端译文'
+            transSource = 'cloud'
+          } else if (partial.some(Boolean)) {
+            transList = partial.map((t, i) => t || fixedTextList[i])
+            transHint = '云端仅部分命中，缺失台词保留原文'
+            transSource = 'partial'
+          }
+        } else if (llmAvailable) {
           transList = await llmTrans(fixedTextList, speakerList)
           if (acceptsLlmResult(transList, fixedTextList)) {
             transHint = '这段剧情由自有大模型机翻'
@@ -365,7 +392,10 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
     // 失败结果不入缓存：下次进入该剧情仍会重新尝试，避免一次抖动锁死整段
     if (transStatus === 'ok' && fixedTransList.length) {
       const entry = { list: fixedTransList, hint: transHint, status: transStatus }
-      if (transSource === 'llm' && llmCacheKey) {
+      if (transSource === 'cloud' && cloudKey) {
+        memSet(cloudKey, entry)
+        writeLlmCache(cloudKey, { list: fixedTransList, hint: transHint, source: textList })
+      } else if (transSource === 'llm' && llmCacheKey) {
         memSet(`llm:${llmCacheKey}`, entry)
         // 只持久化自有大模型的成功译文：彩云走上游共享通道，不消耗用户 token。
         // source 传原文逐句，让写入校验与 acceptsLlmResult 使用同一套规则。

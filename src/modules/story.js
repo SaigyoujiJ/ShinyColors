@@ -1,3 +1,5 @@
+import { cloudConfig } from '../utils/cloud'
+import { translateCloud } from '../utils/cloudStory'
 import { log, replaceWrap, fixWrap, trim, uniqueStoryId } from '../utils/index'
 import config from '../config'
 import showStoryTool from '../utils/story-tool'
@@ -147,7 +149,34 @@ const transStory = async () => {
         } catch (e) {
           log(e)
         }
+        const cloud = cloudConfig()
+        const cloudOptions = cloud.enabled ? { cloud, translateCloud } : {}
         if (storyMap) {
+          if (cloud.enabled && config.auto === 'on' && !storyCache.preview.has(name)) {
+            // Supplement missing entries without mutating the upstream in-memory map.
+            const merged = new Map(storyMap), getId = uniqueStoryId(), gaps = [], keys = []
+            res.forEach((item, i) => {
+              if (item.text) {
+                const id = getId(item.id), text = fixWrap(item.text)
+                if (!getTextTrans(() => id, storyMap, commMap, item)) {
+                  gaps.push({ id: item.id || `row-${i}`, text: item.text, speaker: item.speaker })
+                  keys.push(id && !/^0+$/.test(id) ? String(id) : text)
+                }
+              }
+              if (item.select && !getSelectTrans(storyMap, commMap, item)) {
+                gaps.push({ id: item.id || `row-${i}`, select: item.select })
+                keys.push(`${fixWrap(item.select)}-select`)
+              }
+            })
+            if (gaps.length) {
+              try {
+                if (await autoTrans(gaps, name, false, false, { ...cloudOptions, engines: ['llm'], silentOnFail: true })) {
+                  gaps.forEach((row, i) => merged.set(keys[i], row.text || row.select))
+                  storyMap = merged
+                }
+              } catch (e) { log(e) }
+            }
+          }
           startTrans(res, storyMap, commMap)
         } else if (config.auto === 'on') {
           // ③ 自有大模型：先查本地缓存，miss 才实时调用模型。
@@ -157,7 +186,7 @@ const transStory = async () => {
           let translated = false
           try {
             translated = await autoTrans(res, name, false, false, {
-              engines: ['llm'],
+              ...cloudOptions, engines: ['llm'],
               silentOnFail: true
             })
           } catch (e) {
@@ -168,7 +197,7 @@ const transStory = async () => {
             // ④ 上游 ai 域名的一两年前预生成译文，只在自有 LLM 不可用时兜底
             let aiStoryMap = false
             try {
-              aiStoryMap = await getAIStory(name)
+              if (!cloud.enabled || cloud.allowUpstream) aiStoryMap = await getAIStory(name)
             } catch (e) {
               log(e)
             }

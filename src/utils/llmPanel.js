@@ -9,6 +9,11 @@ import {
   BATCH_SIZE, MIN_BATCH_SIZE, MAX_BATCH_SIZE, BATCH_SIZE_PRESETS
 } from './myLLM'
 import { clear as clearTransCache } from './llmTransCache'
+import {
+  CLOUD_ORIGIN, isCloudSupported, getCloudDevice,
+  cloudConfig, setCloudConfig, pairCloudPrompt,
+  disconnectCloud, testCloud, onCloudChange
+} from './cloud'
 
 const html = `
   <style>
@@ -71,6 +76,20 @@ const html = `
   .sczh-llm-result.info { background: #eef2fb; color: #34518f; border: 1px solid #cdd9f2; }
   .sczh-llm-current { color: #7a8090; font-size: 11px; margin: -4px 0 10px; word-break: break-all; }
   .sczh-llm-tip { color: #8a8f9c; font-size: 11px; margin-top: 10px; }
+  .sczh-cloud-section {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e4ea;
+  }
+  .sczh-cloud-title {
+    font-weight: 600; font-size: 13px; color: #24262d; margin-bottom: 6px;
+  }
+  .sczh-cloud-status {
+    color: #5b6070; font-size: 11px; margin-bottom: 8px; word-break: break-all;
+  }
+  .sczh-cloud-section button:disabled,
+  .sczh-cloud-section input:disabled {
+    opacity: .55; cursor: not-allowed;
+  }
+  .sczh-cloud-section label.disabled { color: #9aa0ae; cursor: not-allowed; }
   </style>
   <div id="sczh-llm-panel" class="hide">
     <div class="sczh-llm-head">自有 LLM 配置 <span id="sczh-llm-close" class="sczh-llm-close" title="关闭">&times;</span></div>
@@ -114,17 +133,34 @@ const html = `
       </div>
       <div id="sczh-llm-result" class="sczh-llm-result"></div>
       <div class="sczh-llm-tip">默认仅发送 OpenAI 标准字段；若模型仍在深度思考，再选择对应厂商的关闭开关。配置保存在本机，切换供应商后立即生效。</div>
+      <div id="sczh-cloud-section" class="sczh-cloud-section">
+        <div class="sczh-cloud-title">云端翻译（${CLOUD_ORIGIN}）</div>
+        <div id="sczh-cloud-status" class="sczh-cloud-status"></div>
+        <div class="sczh-llm-row sczh-llm-btns">
+          <button id="sczh-cloud-pair" type="button">配对设备</button>
+          <button id="sczh-cloud-test" type="button">测试连接</button>
+          <button id="sczh-cloud-disconnect" type="button">断开设备</button>
+        </div>
+        <div class="sczh-llm-row sczh-llm-checks">
+          <label id="sczh-cloud-enabled-label"><input id="sczh-cloud-enabled" type="checkbox"> 启用云端翻译</label>
+          <label id="sczh-cloud-translate-label"><input id="sczh-cloud-allow-translate" type="checkbox"> 允许云端实时翻译（关闭则仅查云端缓存）</label>
+          <label id="sczh-cloud-upstream-label"><input id="sczh-cloud-allow-upstream" type="checkbox"> 允许上游 AI 预生成译文</label>
+          <label id="sczh-cloud-local-label"><input id="sczh-cloud-allow-local" type="checkbox"> 允许回退本机自有 LLM</label>
+        </div>
+        <div id="sczh-cloud-result" class="sczh-llm-result"></div>
+        <div class="sczh-llm-tip">凭据仅存脚本管理器独立存储，不写入页面；配对码通过安全弹窗或油猴/暴力猴菜单「云端翻译：配对设备」输入。</div>
+      </div>
     </div>
   </div>
   `
 
 let inserted = false
 let panel = null
+let cloudBusy = false
 
 const $ = (id) => document.getElementById(id)
 
-const showResult = (res, kind) => {
-  const el = $('sczh-llm-result')
+const renderResultTo = (el, res, kind) => {
   const tag = kind === 'info' ? '提示' : (res.ok ? '成功' : '失败')
   const lines = [`[${tag}] ${res.title}`]
   if (res.detail) lines.push(res.detail)
@@ -132,6 +168,45 @@ const showResult = (res, kind) => {
   if (!res.ok && typeof res.elapsed === 'number') lines.push(`耗时：${res.elapsed}ms`)
   el.textContent = lines.join('\n')
   el.className = `sczh-llm-result show ${kind || (res.ok ? 'ok' : 'error')}`
+}
+
+const showResult = (res, kind) => renderResultTo($('sczh-llm-result'), res, kind)
+const showCloudResult = (res, kind) => renderResultTo($('sczh-cloud-result'), res, kind)
+
+const renderCloud = () => {
+  const supported = isCloudSupported()
+  const device = supported ? getCloudDevice() : null
+  const cc = cloudConfig()
+
+  const statusEl = $('sczh-cloud-status')
+  if (!supported) {
+    statusEl.textContent = '当前脚本管理器不支持 GM 存储/跨域权限，云端功能已禁用。'
+  } else if (device) {
+    statusEl.textContent = `已配对 · 设备「${device.name || '未命名'}」（ID: ${device.id}）`
+  } else {
+    statusEl.textContent = '未配对 · 请先配对设备以启用云端翻译'
+  }
+
+  const pairBtn = $('sczh-cloud-pair')
+  const testBtn = $('sczh-cloud-test')
+  const discBtn = $('sczh-cloud-disconnect')
+  pairBtn.textContent = device ? '重新配对' : '配对设备'
+  pairBtn.disabled = !supported || cloudBusy
+  testBtn.disabled = !supported || !device || cloudBusy
+  discBtn.disabled = !supported || !device || cloudBusy
+
+  const setCheck = (inputId, labelId, checked, disabled) => {
+    const input = $(inputId)
+    const label = $(labelId)
+    input.checked = !!checked
+    input.disabled = !!disabled
+    label.classList.toggle('disabled', !!disabled)
+  }
+
+  setCheck('sczh-cloud-enabled', 'sczh-cloud-enabled-label', cc.enabled, !supported || !device)
+  setCheck('sczh-cloud-allow-translate', 'sczh-cloud-translate-label', cc.allowTranslate, !supported)
+  setCheck('sczh-cloud-allow-upstream', 'sczh-cloud-upstream-label', cc.allowUpstream, !supported)
+  setCheck('sczh-cloud-allow-local', 'sczh-cloud-local-label', cc.allowLocal, !supported)
 }
 
 const render = () => {
@@ -185,6 +260,7 @@ const render = () => {
   $('sczh-llm-enabled').checked = !!c.enabled
   $('sczh-llm-skip').checked = !!c.skipCaiyun
   $('sczh-llm-current').textContent = `当前：${c.baseUrl} · ${c.model}`
+  renderCloud()
 }
 
 const promptProvider = (existing) => {
@@ -361,6 +437,102 @@ const bind = () => {
         ? `已清除 ${n} 段本地保存的机翻译文，下次进入这些剧情会重新翻译。`
         : '当前没有本地保存的机翻译文。'
     }, 'info')
+  })
+
+  $('sczh-cloud-pair').addEventListener('click', async () => {
+    if (cloudBusy) return
+    cloudBusy = true
+    renderCloud()
+    try {
+      const res = await pairCloudPrompt()
+      if (!res || res.cancelled) return
+      showCloudResult(res, res.ok ? 'ok' : 'error')
+    } catch (e) {
+      showCloudResult({
+        ok: false,
+        title: '配对流程异常',
+        detail: e && e.message ? e.message : String(e)
+      }, 'error')
+    } finally {
+      cloudBusy = false
+      renderCloud()
+    }
+  })
+
+  $('sczh-cloud-test').addEventListener('click', async () => {
+    if (cloudBusy) return
+    cloudBusy = true
+    const btn = $('sczh-cloud-test')
+    btn.textContent = '测试中…'
+    renderCloud()
+    showCloudResult({ ok: true, title: '测试中', detail: `正在向 ${CLOUD_ORIGIN}/v1/status 发起连接测试…` }, 'info')
+    try {
+      const res = await testCloud()
+      showCloudResult(res, res.ok ? 'ok' : 'error')
+    } catch (e) {
+      showCloudResult({
+        ok: false,
+        title: '连接测试异常',
+        detail: e && e.message ? e.message : String(e)
+      }, 'error')
+    } finally {
+      cloudBusy = false
+      btn.textContent = '测试连接'
+      renderCloud()
+    }
+  })
+
+  $('sczh-cloud-disconnect').addEventListener('click', () => {
+    const dev = getCloudDevice()
+    if (!dev) return
+    if (!confirm(`确认断开云端设备「${dev.name || dev.id}」？本地保存的设备凭据将被立即清除。`)) return
+    disconnectCloud()
+    renderCloud()
+    showCloudResult({
+      ok: true,
+      title: '已断开设备',
+      detail: '设备凭据已从脚本管理器独立存储删除，云端翻译已关闭。'
+    }, 'info')
+  })
+
+  $('sczh-cloud-enabled').addEventListener('change', (e) => {
+    const next = setCloudConfig({ enabled: e.target.checked })
+    renderCloud()
+    showCloudResult({ ok: true, title: '已保存', detail: `云端翻译：${next.enabled ? '启用' : '停用'}` }, 'info')
+  })
+
+  $('sczh-cloud-allow-translate').addEventListener('change', (e) => {
+    const next = setCloudConfig({ allowTranslate: e.target.checked })
+    renderCloud()
+    showCloudResult({
+      ok: true,
+      title: '已保存',
+      detail: next.allowTranslate ? '已允许云端实时翻译。' : '已关闭云端实时翻译，仅查询云端已有译文。'
+    }, 'info')
+  })
+
+  $('sczh-cloud-allow-upstream').addEventListener('change', (e) => {
+    const next = setCloudConfig({ allowUpstream: e.target.checked })
+    renderCloud()
+    showCloudResult({
+      ok: true,
+      title: '已保存',
+      detail: `上游 AI 预生成译文：${next.allowUpstream ? '允许' : '禁用'}`
+    }, 'info')
+  })
+
+  $('sczh-cloud-allow-local').addEventListener('change', (e) => {
+    const next = setCloudConfig({ allowLocal: e.target.checked })
+    renderCloud()
+    showCloudResult({
+      ok: true,
+      title: '已保存',
+      detail: `回退本机自有 LLM：${next.allowLocal ? '允许' : '禁用'}`
+    }, 'info')
+  })
+
+  onCloudChange(() => {
+    if (inserted) renderCloud()
   })
 }
 

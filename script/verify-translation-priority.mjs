@@ -34,6 +34,7 @@ const makeFixture = () => {
   const copyReal = (rel) => w(rel, addJsExt(fs.readFileSync(path.join(root, rel), 'utf8')))
 
   for (const rel of [
+    'src/utils/cloudStory.js',
     'src/modules/story.js',
     'src/modules/story/utils.js',
     'src/utils/llmTransCache.js'
@@ -47,6 +48,7 @@ const makeFixture = () => {
     path.join(dir, 'src/utils/x64hash128.js')
   )
 
+  w('src/utils/cloud.js', `export const cloudConfig = () => globalThis.testCloud || { enabled:false }; export const cloudRequest = (...args) => globalThis.testRequest(...args)`)
   w('src/state.js', `
 export const state = {
   order: [],
@@ -328,6 +330,28 @@ check('发出 end:ok 归位', state.progress.some(e => e.phase === 'end' && e.st
   JSON.stringify(state.progress.filter(e => e.phase === 'end')))
 check('上游译文写回', dRecover[0].text === '上游预生成-1', dRecover[0].text)
 
+defaults()
+state.llmEnabled = false
+const requests = []
+globalThis.testCloud = { enabled: true, allowTranslate: true, allowLocal: false, allowUpstream: false }
+globalThis.testRequest = async (path, body) => {
+  requests.push({path, body})
+  return { translations: body.lines.map(x => '译-' + x.name) }
+}
+const scenes = Array.from({length:16}, (_,i) => ({id:String(100+i),speaker:i===15?'円香':'愛依', text:'おはよう'}))
+const cloudResult = await loadStory('cloud', scenes)
+check('云端跨批次保持角色', requests.length===2 && requests[0].body.lines.length===15 && cloudResult[15].text.includes('円香') && cloudResult[0].text.includes('愛依'))
+await loadStory('cloud', scenes)
+check('同设备重复进入命中本地云译缓存', requests.length===2)
+state.human=new Map([['こんにちは','人工']]);requests.length=0
+const mixed=await loadStory('mixed',makeData())
+check('人工译文不上传，云端仅补缺', requests.length===1 && requests[0].body.lines.length===1 && mixed[0].text==='人工' && mixed[1].text.includes('译-'))
+state.human=false;requests.length=0;globalThis.testCloud.allowTranslate=false
+await loadStory('readonly',makeData())
+check('只读模式不调用付费接口',requests.length===1 && requests[0].path==='/v1/lookup')
+globalThis.testRequest=async()=>{throw Error('offline')};state.upstream=storyMapOf('不应命中');state.llmEnabled=true
+await loadStory('offline',makeData())
+check('云端失败不擅自调用本地模型或已禁用的上游',!state.order.includes('llm')&&!state.order.includes('upstream'))
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)
   process.exit(1)
