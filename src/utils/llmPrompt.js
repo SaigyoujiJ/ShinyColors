@@ -86,6 +86,43 @@ export const UNIT_NAME_TERMS = [
   { source: 'CoMETIK', target: 'CoMETIK', preserve: true }
 ]
 
+/**
+ * 283Pro 偶像绰号 / 爱称 / 专有名词的固定译法。
+ * 只要求“本批台词出现才注入”；match 用于排除日常词汇里的误命中。
+ * 注意：这里刻意不使用正则后行断言（旧构建解析器 / 旧 Safari 兼容），
+ * 改用函数匹配器先剔除「ちょこちょこ」这类叠词。
+ */
+const stripRepeatedChoco = (blob) => String(blob).replace(/ちょこ(?:ちょこ)+/g, '')
+
+export const EXTRA_TERMS = [
+  { source: 'チョコアイドル', target: '巧克力偶像（园田智代子的称号）' },
+  { source: 'ちょこ先輩', target: '巧可前辈（园田智代子的昵称）' },
+  { source: 'ちょこ', target: '巧可（园田智代子的昵称）', match: (blob) => /ちょこ(?!先輩|っと|ん)/.test(stripRepeatedChoco(blob)) },
+  { source: 'チヨコ', target: '智代子' },
+  { source: 'カホ', target: '果穗' },
+  { source: 'ジュリ', target: '树里' },
+  { source: 'リンゼ', target: '凛世' },
+  { source: 'ナツハ', target: '夏叶' },
+  { source: 'こがたん', target: '小恋钟（月冈恋钟的爱称）' },
+  { source: 'まみみん', target: '小摩美美（田中摩美美的爱称）' },
+  { source: 'さくやん', target: '小咲耶（白濑咲耶的爱称）' },
+  { source: 'きりりん', target: '小雾子（幽谷雾子的爱称）' },
+  { source: 'Ｐたん', target: 'P碳' },
+  { source: 'Pたん', target: 'P碳' },
+  { source: 'Ｐ氏', target: 'P氏' },
+  { source: 'P氏', target: 'P氏', preserve: true },
+  { source: 'なーちゃん', target: '小奈（大崎甘奈的爱称）' },
+  { source: 'ふゆちゃん', target: '冬优（黛冬优子的昵称）' },
+  { source: 'ふゆゆん', target: '冬优（黛冬优子的爱称）' },
+  { source: 'ふゆ', target: '冬优（黛冬优子的自称/昵称）', match: (blob) => /ふゆ(?!ちゃん|ゆん|やすみ|ふく|もの|ぞら|かぜ|ばれ|じたく)/.test(blob) },
+  { source: 'てんちゃん', target: '甜花（大崎甜花的爱称）' },
+  { source: 'めぐちゃん', target: '小巡（八宫巡的爱称）' },
+  { source: 'いとちゃん', target: '小糸（福丸小糸的爱称）' },
+  { source: 'ひななん', target: '雏菜（市川雏菜的爱称）' },
+  { source: '八雲なみ', target: '八云菜实' },
+  { source: 'ツイスタ', target: 'Twesta' }
+]
+
 /** 「姓 名」派生出带空格全名 / 无空格全名 / 名 三种写法 */
 export const nameVariants = (source, target) => {
   const s = str(source)
@@ -126,12 +163,12 @@ export const IDOL_PROMPT_OVERRIDES = {
   'idol:月岡 恋鐘': '热情豪爽、元气满满的长崎少女，台词带长崎方言（ばい／とよ／どがん等），中文译作自然热情的口语即可，不必生硬套用特定地方方言；自称「我」或「咱」，称制作人「制作人」。',
   'idol:田中 摩美々': '慵懒随性、爱恶作剧的小恶魔口吻，常拖长音（ー／ぁ）并用半调侃的敬语（〜ですー／〜ケド），第一人称用「我」，称制作人「制作人」，保留漫不经心感。',
   'idol:白瀬 咲耶': '优雅从容、带点王子殿下气质的高挑少女，语调华丽温柔、略带戏剧感（如「呵呵」「〜ね／〜かい」），第一人称用「我」，称制作人「制作人」。',
-  'idol:三峰 結華': '轻快俏皮、略带距离感与自嘲的亚文化系少女，常自称「三峰」（有时用「我」）；称制作人「P碳」（Ｐたん）或「制作人」，语调灵动活泼。',
+  'idol:三峰 結華': '轻快俏皮、略带距离感与自嘲的亚文化系少女，常自称「三峰」（有时用「我」）；称制作人「P碳」（Ｐたん）或「P氏」（Ｐ氏），也直呼「制作人」；对队友的爱称固定为「こがたん」→小恋钟、「まみみん」→小摩美美、「さくやん」→小咲耶、「きりりん」→小雾子；语调灵动活泼。',
   'idol:幽谷 霧子': '轻声细语、梦幻温柔的少女，语速缓慢多停顿（……），第一人称用「我」，称制作人「制作人先生」；习惯对动物或物品加「さん」，可依语境译作拟人化爱称（如「小老鼠」「〇〇先生」）。',
 
   // 放課後クライマックスガールズ
-  'idol:小宮 果穂': '正义感十足、元气满满的小学生，对年长者和制作人一律用认真响亮的敬语，第一人称用「我」，称制作人「制作人」或「制作人先生」，语气直率充满干劲。',
-  'idol:園田 智代子': '亲切阳光、爱吃甜食的元气女高中生，第一人称用「我」；对制作人用礼貌活泼的敬语（「制作人先生」），对同伴用轻松平语，擅长缓和气氛。',
+  'idol:小宮 果穂': '正义感十足、元气满满的小学生，对年长者和制作人一律用认真响亮的敬语，第一人称用「我」，称制作人「制作人」或「制作人先生」，语气直率充满干劲；称呼园田智代子为「巧可前辈」（ちょこ先輩）。',
+  'idol:園田 智代子': '亲切阳光、爱吃甜食的元气女高中生，第一人称用「我」；对制作人用礼貌活泼的敬语（「制作人先生」），对同伴用轻松平语，擅长缓和气氛；昵称「巧可」（ちょこ）、称号「巧克力偶像」（チョコアイドル），果穗等后辈称她「巧可前辈」（ちょこ先輩）。',
   'idol:西城 樹里': '爽朗直率、略带男孩子气的傲娇少女，平语口语化（〜だろ／〜ねーし／〜じゃん），第一人称用「我」，称制作人「制作人」，表面嘴硬其实很重情义。',
   'idol:杜野 凛世': '沉静典雅的大和抚子，说话缓慢多省略号停顿，使用古风敬语（〜でございます／〜ゆえ），常自称「凛世」；称制作人「制作人大人」或「制作人阁下」（プロデューサーさま），语气温婉克制。',
   'idol:有栖川 夏葉': '自信高傲、自律要强的大小姐，语气干脆利落带大小姐口吻（〜わ／〜ちょうだい），第一人称用「我」，称制作人「制作人」，表达充满气场与热情。',
@@ -163,6 +200,28 @@ export const IDOL_PROMPT_OVERRIDES = {
 }
 
 /**
+ * 偶像别名覆盖：字符串按子串匹配，RegExp / 函数按 blob 测试。
+ * 用途：台词里出现队友/后辈对自己的爱称时，反向注入对应角色设定。
+ */
+export const IDOL_ALIAS_OVERRIDES = {
+  'idol:園田 智代子': ['ちょこ先輩', 'チョコアイドル', 'チヨコ', (blob) => /ちょこ(?!っと|ん)/.test(stripRepeatedChoco(blob))],
+  'idol:小宮 果穂': ['カホ'],
+  'idol:西城 樹里': ['ジュリ'],
+  'idol:杜野 凛世': ['リンゼ'],
+  'idol:有栖川 夏葉': ['ナツハ'],
+  'idol:月岡 恋鐘': ['こがたん'],
+  'idol:田中 摩美々': ['まみみん'],
+  'idol:白瀬 咲耶': ['さくやん'],
+  'idol:幽谷 霧子': ['きりりん'],
+  'idol:大崎 甘奈': ['なーちゃん'],
+  'idol:大崎 甜花': ['てんちゃん'],
+  'idol:八宮 めぐる': ['めぐちゃん'],
+  'idol:黛 冬優子': ['ふゆちゃん', 'ふゆゆん', /ふゆ(?!やすみ|ふく|もの|ぞら|かぜ|ばれ|じたく)/],
+  'idol:福丸 小糸': ['いとちゃん'],
+  'idol:市川 雛菜': ['ひななん']
+}
+
+/**
  * 白名单：制作人 + 七草叶月（事务员）+ 角色名表中的偶像。
  * 路人角色不在注册表内，永远不会被注入。
  */
@@ -171,7 +230,7 @@ export const BASE_SPEAKER_PROFILES = [
     id: 'producer',
     group: 'staff',
     zh: '制作人',
-    names: ['プロデューサー', 'プロデューサ', '制作人'],
+    names: ['プロデューサー', 'プロデューサ', '制作人', 'Ｐたん', 'Pたん', 'Ｐ氏', 'P氏'],
     prompt: '制作人（玩家视角）的台词：第一人称用「我」，语气克制、礼貌但不过分恭敬；称呼偶像时用其译名，不要添加原文没有的敬称。'
   },
   {
@@ -207,21 +266,22 @@ const blobOf = (lines) => (Array.isArray(lines) ? lines : [])
 export const buildSpeakerRegistry = (idolNameMap) => {
   const registry = BASE_SPEAKER_PROFILES.map(p => Object.assign({}, p, { names: p.names.slice() }))
   const known = new Set()
-  const remember = (aliases) => aliases.forEach(n => known.add(n))
+  const remember = (aliases) => aliases.forEach(n => { if (typeof n === 'string') known.add(n) })
   registry.forEach(p => remember(p.names.map(str)))
 
   const addIdol = (entry) => {
     const aliases = idolAliases(entry)
     if (!aliases.length) return
     const id = `idol:${entry.source}`
+    const names = aliases.concat(Array.isArray(IDOL_ALIAS_OVERRIDES[id]) ? IDOL_ALIAS_OVERRIDES[id] : [])
     registry.push({
       id,
       group: 'idol',
       zh: entry.target,
-      names: aliases,
+      names,
       prompt: IDOL_PROMPT_OVERRIDES[id] || DEFAULT_IDOL_PROMPT
     })
-    remember(aliases)
+    remember(names)
   }
 
   IDOL_NAME_TABLE.forEach(addIdol)
@@ -249,10 +309,12 @@ export const buildTermEntries = (idolNameMap) => {
     nameVariants(entry.source, entry.target).forEach(v => put(v.source, v.target))
   })
   UNIT_NAME_TERMS.forEach(entry => put(entry.source, entry.target, entry.preserve, entry.match))
+  EXTRA_TERMS.forEach(entry => put(entry.source, entry.target, entry.preserve, entry.match))
   if (idolNameMap instanceof Map) {
     idolNameMap.forEach((target, source) => put(source, target))
   }
-  return Array.from(map.values())
+  // 长词优先于短词（同长度保持原有顺序），避免短别名抢先占位或误命中。
+  return Array.from(map.values()).sort((a, b) => b.source.length - a.source.length)
 }
 
 /**
@@ -271,6 +333,8 @@ export const matchProfiles = (registry, lines, speakers) => {
   return registry.filter(profile => {
     if (!profile || !Array.isArray(profile.names)) return false
     return profile.names.some(alias => {
+      if (alias instanceof RegExp) return alias.test(blob)
+      if (typeof alias === 'function') return alias(blob)
       const name = str(alias)
       return name.length >= MIN_ALIAS_LENGTH && blob.includes(name)
     })
