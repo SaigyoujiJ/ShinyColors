@@ -4,6 +4,7 @@ import parseCachedMap from '../utils/parseCachedMap'
 import { getList, getLocalData, setLocalData } from './index'
 import { trimWrap, trim, uniqueStoryId } from '../utils/index'
 import config from '../config'
+import { onAiHostChange } from '../utils/aiHost'
 import retryOnce from '../utils/retry'
 
 const storyTemp = new Map()
@@ -161,6 +162,9 @@ const resetAIStoryCache = () => {
   aiStoryIndex = null
   aiStoryTemp.clear()
 }
+
+// 面板只发通知，清缓存由这里自己做（避免面板反向 import 本模块形成环）
+onAiHostChange(resetAIStoryCache)
 
 export { getStoryMap, getCommStory, getAIStory, resetAIStoryCache }
 export default getStory

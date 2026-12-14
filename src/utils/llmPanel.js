@@ -12,9 +12,8 @@ import {
 } from './myLLM'
 import { clear as clearTransCache } from './llmTransCache'
 import { describeChain } from './chainSummary'
-import { normalizeAiHost, DEFAULT_AI_HOST } from './aiHost'
+import { normalizeAiHost, DEFAULT_AI_HOST, notifyAiHostChange } from './aiHost'
 import config, { saveConfig } from '../config'
-import { resetAIStoryCache } from '../store/story'
 
 const html = `
   <style>
@@ -298,7 +297,7 @@ const applyAiHost = (raw) => {
   }
   config.ai_host = checked.value
   saveConfig()
-  resetAIStoryCache()
+  notifyAiHostChange(config.ai_host)
   $('sczh-ai-host').value = checked.value
   renderChain()
   showResult({

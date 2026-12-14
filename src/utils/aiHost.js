@@ -18,3 +18,25 @@ export const normalizeAiHost = (raw, fallback = DEFAULT_AI_HOST) => {
   if (/\s/.test(value)) return { ok: false, error: 'AI 译文源不能包含空白字符' }
   return { ok: true, value }
 }
+
+/**
+ * 极轻量的订阅机制。
+ *
+ * 存在的意义是断开 config → llmPanel → store/story → fetch → config 这个环：
+ * 面板只通知「ai_host 变了」，由真正的使用者（store/story.js）自己注册回调
+ * 去清缓存，面板不需要 import 任何 store 模块。
+ */
+const aiHostListeners = new Set()
+
+export const onAiHostChange = (fn) => {
+  if (typeof fn === 'function') aiHostListeners.add(fn)
+  return () => aiHostListeners.delete(fn)
+}
+
+export const notifyAiHostChange = (nextHost) => {
+  aiHostListeners.forEach((fn) => {
+    try {
+      fn(nextHost)
+    } catch (e) {}
+  })
+}
