@@ -59,6 +59,11 @@ check('未启用云端时走 人工 → 预生成 AI → 自有 LLM → 彩云',
 const noHost = describeChain({ auto: 'on', aiHost: '', llm: { enabled: true }, caiyun: true })
 check('ai_host 为空时不出现预生成 AI',
   noHost.text === '人工译文 → 自有 LLM → 彩云', noHost.text)
+const badHost = describeChain({ auto: 'on', aiHost: 'ai.imassc.page', llm: { enabled: false }, caiyun: false })
+check('裸域名不算合法 ai_host', !badHost.text.includes('预生成 AI'), badHost.text)
+const noLlm = describeChain({ auto: 'on', aiHost: DEFAULT_AI_HOST, llm: { enabled: false }, caiyun: false })
+check('自有 LLM 未启用时不进链路',
+  noLlm.text === '人工译文 → 预生成 AI', noLlm.text)
 check('默认 AI 源为 ai.imassc.page', DEFAULT_AI_HOST === 'https://ai.imassc.page', DEFAULT_AI_HOST)
 
 console.log('\n[ai_host 校验与规范化]')
