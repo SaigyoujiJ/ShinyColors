@@ -190,7 +190,7 @@ const makeData = () => [
 const storyMapOf = (label) => new Map([
   ['こんにちは', `${label}-1`],
   ['ありがとう', `${label}-2`],
-  ['isAI', `这段剧情由上游预生成译文机翻（${label}）`]
+  ['isAI', `这段剧情由预生成 AI 译文机翻（${label}）`]
 ])
 const humanMap = () => new Map([
   ['こんにちは', '人工译文-1'],
@@ -219,66 +219,59 @@ check('上游 ai / 自有 LLM / 彩云均未被调用',
   !state.order.includes('llm') && !state.order.includes('upstream') && !state.order.includes('caiyun'))
 check('人工译文写回', dHuman[0].text === '人工译文-1', dHuman[0].text)
 
-console.log('\n[② 实时自有 LLM 优先于上游 ai 预生成]')
+console.log('\n[② 预生成 AI 优先于自有 LLM]')
 defaults()
-state.upstream = storyMapOf('上游预生成')
+state.upstream = storyMapOf('预生成')
 const llmBefore = state.llmCalls
-const dLlm = await loadStory('llm-first', makeData())
-check('调用顺序为 human → llm', state.order.join(',') === 'human,llm', state.order.join(','))
-check('上游 ai 预生成未被请求', !state.order.includes('upstream'))
+const dAi = await loadStory('ai-first', makeData())
+check('调用顺序为 human → upstream', state.order.join(',') === 'human,upstream', state.order.join(','))
+check('自有 LLM 未被调用', !state.order.includes('llm'), state.order.join(','))
 check('彩云未被请求', !state.order.includes('caiyun'))
-check('实际调用了模型', state.llmCalls === llmBefore + 1)
+check('模型调用次数未变', state.llmCalls === llmBefore)
+check('显示预生成 AI 译文', dAi[0].text === '预生成-1', dAi[0].text)
+check('提示标明预生成 AI 来源', state.hints.some(h => h.text.includes('预生成 AI')), JSON.stringify(state.hints))
+
+console.log('\n[③ AI 未命中 → 自有 LLM]')
+defaults()
+const dLlm = await loadStory('llm-after-ai', makeData())
+check('调用顺序为 human → upstream → llm',
+  state.order.join(',') === 'human,upstream,llm', state.order.join(','))
+check('彩云未被请求', !state.order.includes('caiyun'))
 check('显示自有大模型译文', dLlm[0].text.startsWith('LLM0:'), dLlm[0].text)
 check('提示标明自有大模型', state.hints.some(h => h.text.includes('自有大模型')), JSON.stringify(state.hints))
 
-console.log('\n[③ 本地缓存命中优先于上游 ai，且不再调用模型]')
+console.log('\n[④ 自有 LLM 本地缓存命中，且不再调用模型]')
 defaults()
-state.upstream = storyMapOf('上游预生成')
-// 精确模拟页面重载：内存级缓存归零，localStorage 保留
 const disk = [...store.keys()]
   .filter(k => k.startsWith(PREFIX))
   .map(k => [k, store.get(k)])
 cache.clear()
 disk.forEach(([k, v]) => store.set(k, v))
 const cachedCalls = state.llmCalls
-const dCached = await loadStory('llm-first', makeData())
+const dCached = await loadStory('llm-after-ai', makeData())
 check('缓存命中时不再调用模型', state.llmCalls === cachedCalls, `${cachedCalls} → ${state.llmCalls}`)
-check('上游 ai 预生成未被请求', !state.order.includes('upstream'))
-check('彩云未被请求', !state.order.includes('caiyun'))
+check('AI 仍未命中时按顺序落到 LLM 缓存', state.order.join(',') === 'human,upstream', state.order.join(','))
 check('译文来自自有 LLM 缓存', dCached[0].text.startsWith('LLM0:'), dCached[0].text)
 check('提示标明本地缓存', state.hints.some(h => h.text.includes('本地缓存')), JSON.stringify(state.hints))
 
-console.log('\n[④ 自有 LLM 失败 → 上游 ai 预生成]')
-defaults()
-state.llmFails = true
-state.upstream = storyMapOf('上游预生成')
-const dUpstream = await loadStory('upstream', makeData())
-check('调用顺序为 human → llm → upstream',
-  state.order.join(',') === 'human,llm,upstream', state.order.join(','))
-check('上游预生成译文写回', dUpstream[0].text === '上游预生成-1', dUpstream[0].text)
-check('提示标明上游预生成来源', state.hints.some(h => h.text.includes('上游预生成')))
-check('进度最终状态归位为完成',
-  state.progress.some(e => e.phase === 'end' && e.status === 'ok' && e.message === '翻译完成'))
-
-console.log('\n[⑤ collectText 的就地替换被回滚，不干扰 storyMap 查表]')
-defaults()
-state.llmFails = true
-state.commTexts = new Map([['こんにちは', '通用译文']])
-state.upstream = new Map([
-  ['こんにちは', '上游专属译文'],
-  ['ありがとう', '上游译文2']
-])
-const dRollback = await loadStory('rollback', makeData())
-check('上游专属译文未被通用译文覆盖', dRollback[0].text === '上游专属译文', dRollback[0].text)
-
-console.log('\n[⑥ 上游 ai 也没有 → 彩云最后兜底]')
+console.log('\n[⑤ 自有 LLM 失败 → 彩云最后兜底]')
 defaults()
 state.llmFails = true
 state.caiyunFails = false
 const dCaiyun = await loadStory('caiyun', makeData())
-check('调用顺序为 human → llm → upstream → caiyun',
-  state.order.join(',') === 'human,llm,upstream,caiyun', state.order.join(','))
+check('调用顺序为 human → upstream → llm → caiyun',
+  state.order.join(',') === 'human,upstream,llm,caiyun', state.order.join(','))
 check('彩云译文写回', dCaiyun[0].text.startsWith('CY:'), dCaiyun[0].text)
+
+console.log('\n[⑥ collectText 的就地替换被回滚，不干扰 storyMap 查表]')
+defaults()
+state.commTexts = new Map([['こんにちは', '通用译文']])
+state.upstream = new Map([
+  ['こんにちは', 'AI 专属译文'],
+  ['ありがとう', 'AI 译文2']
+])
+const dRollback = await loadStory('rollback', makeData())
+check('AI 专属译文未被通用译文覆盖', dRollback[0].text === 'AI 专属译文', dRollback[0].text)
 
 console.log('\n[⑦ 全部失败时给出错误提示]')
 defaults()
@@ -287,46 +280,45 @@ state.caiyunFails = true
 await loadStory('all-fail', makeData())
 check('失败提示为 error', state.hints.some(h => h.status === 'error'), JSON.stringify(state.hints))
 
-console.log('\n[⑧ 自有 LLM 未启用时直接降级，不空转]')
+console.log('\n[⑧ 自有 LLM 未启用时直接降级到彩云，不空转]')
 defaults()
 state.llmEnabled = false
-state.upstream = storyMapOf('上游预生成')
+state.caiyunFails = false
 const noLlmCalls = state.llmCalls
 const dNoLlm = await loadStory('no-llm', makeData())
 check('模型未被调用', state.llmCalls === noLlmCalls)
-check('上游预生成译文写回', dNoLlm[0].text === '上游预生成-1', dNoLlm[0].text)
+check('调用顺序为 human → upstream → caiyun',
+  state.order.join(',') === 'human,upstream,caiyun', state.order.join(','))
 check('中间层失败不弹提示', !state.hints.some(h => h.status === 'error'), JSON.stringify(state.hints))
 
 console.log('\n[⑨ 关闭机翻：人工译文 miss 后不触发任何机翻层]')
 defaults()
 config.auto = 'off'
-state.upstream = storyMapOf('上游预生成')
+state.upstream = storyMapOf('预生成')
 const offCalls = state.llmCalls
 await loadStory('off', makeData())
 check('不调用模型', state.llmCalls === offCalls)
-check('不请求上游 ai', !state.order.includes('upstream'))
+check('不请求 AI 预生成', !state.order.includes('upstream'))
 check('不请求彩云', !state.order.includes('caiyun'))
 
-console.log('\n[⑩ 上游 ai 命中时若另有在途翻译，不提前结束别人的进度]')
+console.log('\n[⑩ AI 命中时若另有在途翻译，不提前结束别人的进度]')
 defaults()
-state.llmFails = true
-state.upstream = storyMapOf('上游预生成')
+state.upstream = storyMapOf('预生成')
 const transMod = await fx.translation()
 transMod.__setTransRunning(1)
 const dConcurrent = await loadStory('concurrent', makeData())
 const ends = state.progress.filter(e => e.phase === 'end')
 check('有在途翻译时不发任何 end', ends.length === 0, JSON.stringify(ends))
-check('上游译文仍正常应用', dConcurrent[0].text === '上游预生成-1', dConcurrent[0].text)
+check('AI 译文仍正常应用', dConcurrent[0].text === '预生成-1', dConcurrent[0].text)
 transMod.__setTransRunning(0)
 
-console.log('\n[⑪ 无在途翻译时，上游命中把失败态归位为完成]')
+console.log('\n[⑪ 无在途翻译时，AI 命中把状态归位为完成]')
 defaults()
-state.llmFails = true
-state.upstream = storyMapOf('上游预生成')
+state.upstream = storyMapOf('预生成')
 const dRecover = await loadStory('recover', makeData())
 check('发出 end:ok 归位', state.progress.some(e => e.phase === 'end' && e.status === 'ok'),
   JSON.stringify(state.progress.filter(e => e.phase === 'end')))
-check('上游译文写回', dRecover[0].text === '上游预生成-1', dRecover[0].text)
+check('AI 译文写回', dRecover[0].text === '预生成-1', dRecover[0].text)
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)

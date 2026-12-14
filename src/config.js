@@ -2,12 +2,13 @@ import { isString, isBoolean, isPlainObject } from './utils/is'
 import { version } from '../package.json'
 import autoResize from './utils/autoResize'
 import openLLMPanel from './utils/llmPanel'
+import { DEFAULT_AI_HOST } from './utils/aiHost'
 
 const PREVIEW_COUNT = 5
 
 const config = {
   origin: 'https://www.shiny.fun',
-  ai_host: 'https://ai.shiny.fun',
+  ai_host: DEFAULT_AI_HOST,
   hash: '',
   localHash: '',
   version: version,
@@ -195,5 +196,5 @@ setAllGMMenuCommand()
 
 win.addEventListener('hashchange', getConfigFromHash)
 
-export { PREVIEW_COUNT, saveConfig }
+export { PREVIEW_COUNT, saveConfig, setAllGMMenuCommand, DEFAULT_AI_HOST }
 export default config

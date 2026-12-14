@@ -1,6 +1,8 @@
 /**
- * 自有 LLM 配置面板：供应商切换（选择即保存）、关闭思考预设、参数编辑与配置测试。
- * 通过 Violentmonkey 菜单打开；所有配置只写 localStorage，不上传。
+ * 翻译设置面板（开源纯净版）。
+ *
+ * 只有一条链路：人工译文 →（合法 ai_host）预生成 AI →（启用自有 LLM）自有 LLM →（彩云可用）彩云。
+ * 不含任何私人云端代码、域名或权限；所有配置只写 localStorage。
  */
 import {
   listProviders, getActiveId, switchProvider, upsertProvider, removeProvider,
@@ -9,6 +11,10 @@ import {
   BATCH_SIZE, MIN_BATCH_SIZE, MAX_BATCH_SIZE, BATCH_SIZE_PRESETS
 } from './myLLM'
 import { clear as clearTransCache } from './llmTransCache'
+import { describeChain } from './chainSummary'
+import { normalizeAiHost, DEFAULT_AI_HOST } from './aiHost'
+import config, { saveConfig } from '../config'
+import { resetAIStoryCache } from '../store/story'
 
 const html = `
   <style>
@@ -32,353 +38,403 @@ const html = `
   .sczh-llm-row { margin-bottom: 10px; }
   .sczh-llm-row > label { display: block; margin-bottom: 4px; color: #5b6070; font-size: 12px; }
   #sczh-llm-panel select,
+  #sczh-llm-panel input[type="text"],
   #sczh-llm-panel input[type="number"],
   #sczh-llm-panel textarea {
     width: 100%; box-sizing: border-box; border: 1px solid #d7dae3;
     border-radius: 6px; padding: 6px 8px; background: #fff; color: #24262d;
     font-family: inherit; font-size: 13px;
   }
-  #sczh-llm-panel textarea { resize: vertical; }
-  .sczh-llm-inline { display: flex; gap: 6px; }
-  .sczh-llm-inline select { flex: 1; }
-  #sczh-llm-panel .sczh-llm-inline input[type="number"] { width: 88px; flex: none; }
-  .sczh-llm-btns { display: flex; gap: 6px; }
-  .sczh-llm-btns button {
-    flex: 1; padding: 6px 4px; border: 1px solid #d7dae3; border-radius: 6px;
-    background: #f8f9fc; color: #3b3f4a; font-family: inherit; font-size: 12px;
-    cursor: pointer;
+  .sczh-llm-btns { display: flex; gap: 8px; margin-top: 6px; }
+  .sczh-llm-btns button { flex: 1; }
+  #sczh-llm-panel button {
+    border: 1px solid #d7dae3; border-radius: 6px; background: #fff;
+    color: #24262d; padding: 6px 10px; cursor: pointer; font-family: inherit; font-size: 13px;
   }
-  .sczh-llm-btns button:hover { background: #eef1f8; }
-  #sczh-llm-test {
-    width: 100%; padding: 9px; border: none; border-radius: 6px;
-    background: #4a7cf7; color: #fff; font-family: inherit; font-size: 13px;
-    font-weight: 600; cursor: pointer;
+  #sczh-llm-panel button:hover { background: #f2f3f8; }
+  #sczh-llm-test, #sczh-ai-host-save { background: #4a7dff; border-color: #4a7dff; color: #fff; }
+  #sczh-llm-test:hover, #sczh-ai-host-save:hover { background: #3a6ae6; }
+  .sczh-chain {
+    background: #f4f7ff; border: 1px solid #d9e2fb; border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 10px;
   }
-  #sczh-llm-test:hover { background: #3a68d8; }
-  #sczh-llm-test:disabled { background: #9fb4e8; cursor: wait; }
-  .sczh-llm-checks label {
-    display: flex; align-items: center; gap: 6px;
-    margin-bottom: 4px; color: #3b3f4a; font-size: 12px;
+  .sczh-chain.off { background: #fff6e8; border-color: #f3ddb8; }
+  #sczh-chain-title { font-weight: 600; }
+  #sczh-chain-note { color: #6b7080; font-size: 12px; margin-top: 2px; }
+  #sczh-auto-warn {
+    display: none; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px;
+    background: #fff6e8; border: 1px solid #f3ddb8; color: #8a5a00; font-size: 12px;
   }
-  .sczh-llm-result {
-    margin-top: 12px; padding: 10px 12px; border-radius: 6px;
-    white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.6;
-    display: none;
+  #sczh-auto-warn.show { display: block; }
+  #sczh-auto-warn button { margin-top: 6px; }
+  .sczh-llm-summary { color: #6b7080; font-size: 12px; word-break: break-all; }
+  #sczh-llm-panel details {
+    border: 1px solid #e2e4ea; border-radius: 8px; padding: 8px 10px; margin: 10px 0;
   }
-  .sczh-llm-result.show { display: block; }
-  .sczh-llm-result.ok { background: #eaf7ee; color: #1f6b37; border: 1px solid #bfe3cb; }
-  .sczh-llm-result.error { background: #fdeceb; color: #a6312b; border: 1px solid #f2c1bd; }
-  .sczh-llm-result.info { background: #eef2fb; color: #34518f; border: 1px solid #cdd9f2; }
-  .sczh-llm-current { color: #7a8090; font-size: 11px; margin: -4px 0 10px; word-break: break-all; }
-  .sczh-llm-tip { color: #8a8f9c; font-size: 11px; margin-top: 10px; }
+  #sczh-llm-panel summary { cursor: pointer; color: #5b6070; font-size: 12px; font-weight: 600; }
+  .sczh-sect { border-top: 1px dashed #e2e4ea; margin-top: 12px; padding-top: 10px; }
+  .sczh-sect-title { font-weight: 600; margin-bottom: 6px; font-size: 12px; color: #5b6070; }
+  .sczh-check { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .sczh-check input { margin: 0; }
+  #sczh-llm-result {
+    margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+    display: none; word-break: break-all;
+  }
+  #sczh-llm-result.ok { display: block; background: #eefaf0; border: 1px solid #bfe6c8; color: #1f7a35; }
+  #sczh-llm-result.error { display: block; background: #fdeeee; border: 1px solid #f2c6c6; color: #b23b3b; }
   </style>
   <div id="sczh-llm-panel" class="hide">
-    <div class="sczh-llm-head">自有 LLM 配置 <span id="sczh-llm-close" class="sczh-llm-close" title="关闭">&times;</span></div>
+    <div class="sczh-llm-head">
+      <span>翻译设置</span>
+      <span class="sczh-llm-close" id="sczh-llm-close">&times;</span>
+    </div>
     <div class="sczh-llm-body">
-      <div class="sczh-llm-row">
-        <label for="sczh-llm-provider">当前供应商（选择即保存）</label>
-        <select id="sczh-llm-provider"></select>
+      <div class="sczh-chain" id="sczh-chain">
+        <div id="sczh-chain-title"></div>
+        <div id="sczh-chain-note"></div>
       </div>
-      <div class="sczh-llm-row sczh-llm-btns">
-        <button id="sczh-llm-add" type="button">新增供应商</button>
-        <button id="sczh-llm-edit" type="button">编辑当前</button>
-        <button id="sczh-llm-del" type="button">删除当前</button>
+      <div id="sczh-auto-warn">
+        机翻总开关未开启，以下配置暂不生效。
+        <div><button id="sczh-auto-on">一键开启机翻</button></div>
       </div>
-      <div id="sczh-llm-current" class="sczh-llm-current"></div>
-      <div class="sczh-llm-row">
-        <label for="sczh-llm-preset">接口预设（默认 OpenAI 兼容）</label>
-        <select id="sczh-llm-preset"></select>
-      </div>
-      <div class="sczh-llm-row">
-        <label for="sczh-llm-extra">额外请求参数（JSON，保存于当前供应商）</label>
-        <textarea id="sczh-llm-extra" rows="2" spellcheck="false"></textarea>
-      </div>
-      <div class="sczh-llm-row">
-        <label for="sczh-llm-temp">temperature</label>
-        <input id="sczh-llm-temp" type="number" min="0" max="2" step="0.1">
-      </div>
-      <div class="sczh-llm-row">
-        <label for="sczh-llm-batch-preset">单次翻译行数（默认 ${BATCH_SIZE} 行，${MIN_BATCH_SIZE}-${MAX_BATCH_SIZE}）</label>
-        <div class="sczh-llm-inline">
-          <select id="sczh-llm-batch-preset"></select>
-          <input id="sczh-llm-batch-size" type="number" min="${MIN_BATCH_SIZE}" max="${MAX_BATCH_SIZE}" step="1">
+
+      <div class="sczh-sect" style="border-top:0;margin-top:0;padding-top:0">
+        <div class="sczh-sect-title">AI 译文源（ai_host）</div>
+        <div class="sczh-llm-row">
+          <input type="text" id="sczh-ai-host" placeholder="https://ai.imassc.page" spellcheck="false">
+          <div class="sczh-llm-btns">
+            <button id="sczh-ai-host-save">保存</button>
+            <button id="sczh-ai-host-reset">恢复默认</button>
+          </div>
         </div>
       </div>
-      <div class="sczh-llm-row sczh-llm-checks">
-        <label><input id="sczh-llm-enabled" type="checkbox"> 启用自有 LLM</label>
-        <label><input id="sczh-llm-skip" type="checkbox"> 完全禁用彩云（默认：自有 LLM 失败后才用）</label>
+
+      <div class="sczh-sect">
+        <div class="sczh-sect-title">自有 LLM</div>
+        <div class="sczh-llm-row">
+          <select id="sczh-llm-provider"></select>
+          <div class="sczh-llm-btns">
+            <button id="sczh-llm-add">新增</button>
+            <button id="sczh-llm-edit">编辑</button>
+            <button id="sczh-llm-del">删除</button>
+          </div>
+        </div>
+        <div class="sczh-llm-summary" id="sczh-llm-summary"></div>
+        <div class="sczh-check">
+          <input type="checkbox" id="sczh-llm-enabled">
+          <label for="sczh-llm-enabled">启用自有 LLM</label>
+        </div>
+        <div class="sczh-llm-btns">
+          <button id="sczh-llm-test">测试配置</button>
+        </div>
       </div>
-      <div class="sczh-llm-row sczh-llm-btns">
-        <button id="sczh-llm-test" type="button">测试配置</button>
-        <button id="sczh-llm-clear-cache" type="button">清除本地译文缓存</button>
+
+      <details id="sczh-llm-advanced">
+        <summary>高级设置</summary>
+        <div class="sczh-llm-row">
+          <label for="sczh-llm-preset">接口预设</label>
+          <select id="sczh-llm-preset"></select>
+        </div>
+        <div class="sczh-llm-row">
+          <label for="sczh-llm-temp">temperature</label>
+          <input type="number" id="sczh-llm-temp" step="0.1" min="0" max="2">
+        </div>
+        <div class="sczh-llm-row">
+          <label for="sczh-llm-batch-preset">单次翻译行数预设</label>
+          <select id="sczh-llm-batch-preset"></select>
+        </div>
+        <div class="sczh-llm-row">
+          <label for="sczh-llm-batch-size">单次翻译行数</label>
+          <input type="number" id="sczh-llm-batch-size">
+        </div>
+        <div class="sczh-llm-row">
+          <label for="sczh-llm-extra">额外请求参数（JSON）</label>
+          <textarea id="sczh-llm-extra" rows="3" spellcheck="false"></textarea>
+        </div>
+      </details>
+
+      <div class="sczh-sect">
+        <div class="sczh-sect-title">兜底与缓存</div>
+        <div class="sczh-check">
+          <input type="checkbox" id="sczh-llm-skip">
+          <label for="sczh-llm-skip">完全禁用彩云兜底</label>
+        </div>
+        <div class="sczh-llm-btns">
+          <button id="sczh-llm-clear-cache">清除本地译文缓存</button>
+        </div>
       </div>
-      <div id="sczh-llm-result" class="sczh-llm-result"></div>
-      <div class="sczh-llm-tip">默认仅发送 OpenAI 标准字段；若模型仍在深度思考，再选择对应厂商的关闭开关。配置保存在本机，切换供应商后立即生效。</div>
+
+      <div id="sczh-llm-result"></div>
     </div>
   </div>
-  `
-
-let inserted = false
-let panel = null
+`
 
 const $ = (id) => document.getElementById(id)
 
-const showResult = (res, kind) => {
+/**
+ * 校验并规范化 ai_host。
+ * 留空 → 恢复默认；非空必须是 http(s):// 开头且不含空白。
+ */
+export const validateAiHost = (raw) => normalizeAiHost(raw, DEFAULT_AI_HOST)
+
+const renderResult = (res, kind) => {
   const el = $('sczh-llm-result')
-  const tag = kind === 'info' ? '提示' : (res.ok ? '成功' : '失败')
-  const lines = [`[${tag}] ${res.title}`]
-  if (res.detail) lines.push(res.detail)
-  if (res.hint) lines.push(`建议：${res.hint}`)
-  if (!res.ok && typeof res.elapsed === 'number') lines.push(`耗时：${res.elapsed}ms`)
-  el.textContent = lines.join('\n')
-  el.className = `sczh-llm-result show ${kind || (res.ok ? 'ok' : 'error')}`
+  if (!el) return
+  el.className = kind || (res && res.ok ? 'ok' : 'error')
+  el.textContent = res && res.text ? res.text : ''
+}
+const showResult = (res, kind) => renderResult(res, kind)
+
+const renderChain = () => {
+  const cfg = readConfig()
+  const active = config.auto === 'on'
+  const { text } = describeChain({
+    auto: config.auto,
+    aiHost: config.ai_host,
+    llm: { enabled: !!cfg.enabled },
+    caiyun: !cfg.skipCaiyun
+  })
+  const box = $('sczh-chain')
+  if (!box) return
+  box.classList.toggle('off', !active)
+  $('sczh-chain-title').textContent = active
+    ? `当前生效链路：${text}`
+    : '机翻总开关未开启：目前只有人工译文，以下配置暂不生效。'
+  $('sczh-chain-note').textContent = active
+    ? '剧情与界面文本都会先查人工译文与预生成 AI，未命中再走下面的实时链路。'
+    : '开启后可选择预生成 AI、自有 LLM 或彩云兜底。'
+  const warn = $('sczh-auto-warn')
+  if (warn) warn.classList.toggle('show', !active)
 }
 
 const render = () => {
-  const c = readConfig()
   const providers = listProviders()
+  const activeId = getActiveId()
+  const cfg = readConfig()
 
   const sel = $('sczh-llm-provider')
   sel.innerHTML = ''
-  providers.forEach(p => {
+  providers.forEach((p) => {
     const opt = document.createElement('option')
     opt.value = p.id
-    opt.textContent = p.name
+    opt.textContent = p.name || p.baseUrl || p.id
+    opt.selected = p.id === activeId
     sel.appendChild(opt)
   })
-  sel.value = getActiveId()
 
   const preset = $('sczh-llm-preset')
   preset.innerHTML = ''
   THINK_OFF_PRESETS.forEach((p, index) => {
     const opt = document.createElement('option')
     opt.value = String(index)
-    opt.textContent = p.label
+    opt.textContent = p.name
     preset.appendChild(opt)
   })
-  const custom = document.createElement('option')
-  custom.value = 'custom'
-  custom.textContent = '自定义（直接编辑下方 JSON）'
-  preset.appendChild(custom)
-  const matched = THINK_OFF_PRESETS.findIndex(p => p.value === c.extraBody)
-  preset.value = matched > -1 ? String(matched) : 'custom'
-
-  $('sczh-llm-extra').value = c.extraBody || DEFAULT_EXTRA_BODY
-  $('sczh-llm-temp').value = String(c.temperature)
 
   const batchPreset = $('sczh-llm-batch-preset')
   batchPreset.innerHTML = ''
-  BATCH_SIZE_PRESETS.forEach(n => {
+  BATCH_SIZE_PRESETS.forEach((n) => {
     const opt = document.createElement('option')
     opt.value = String(n)
-    opt.textContent = n === BATCH_SIZE ? `${n} 行（默认）` : `${n} 行`
+    opt.textContent = `${n} 行`
     batchPreset.appendChild(opt)
   })
-  const batchCustom = document.createElement('option')
-  batchCustom.value = 'custom'
-  batchCustom.textContent = '自定义'
-  batchPreset.appendChild(batchCustom)
-  const batchSize = c.batchSize || BATCH_SIZE
-  batchPreset.value = BATCH_SIZE_PRESETS.includes(batchSize) ? String(batchSize) : 'custom'
-  $('sczh-llm-batch-size').value = String(batchSize)
 
-  $('sczh-llm-enabled').checked = !!c.enabled
-  $('sczh-llm-skip').checked = !!c.skipCaiyun
-  $('sczh-llm-current').textContent = `当前：${c.baseUrl} · ${c.model}`
+  const active = providers.find((p) => p.id === activeId) || {}
+  $('sczh-llm-summary').textContent = active.baseUrl
+    ? `${active.baseUrl} · ${active.model || '未指定模型'}`
+    : '尚未配置供应商'
+  $('sczh-llm-enabled').checked = !!cfg.enabled
+  $('sczh-llm-skip').checked = !!cfg.skipCaiyun
+  $('sczh-llm-temp').value = cfg.temperature
+  $('sczh-llm-batch-size').value = cfg.batchSize || BATCH_SIZE
+  $('sczh-llm-extra').value = JSON.stringify(cfg.extraBody || DEFAULT_EXTRA_BODY)
+  $('sczh-ai-host').value = config.ai_host || ''
+  renderChain()
 }
 
 const promptProvider = (existing) => {
-  const name = prompt('供应商名称', existing ? existing.name : '新供应商')
-  if (name === null) return null
-  const baseUrl = prompt('BaseURL（OpenAI 兼容，末尾不要带斜杠）',
-    existing ? existing.baseUrl : 'https://api.openai.com/v1')
-  if (baseUrl === null) return null
-  const apiKey = prompt('API Key（留空 = 由后端代理持有密钥）', existing ? existing.apiKey : '')
-  if (apiKey === null) return null
-  const model = prompt('模型名', existing ? existing.model : 'gpt-4o-mini')
-  if (model === null) return null
-  const data = {
-    name: name.trim() || '未命名',
-    baseUrl: baseUrl.trim().replace(/\/$/, ''),
-    apiKey: apiKey.trim(),
+  const baseUrl = window.prompt('接口地址（OpenAI 兼容 /v1）', existing?.baseUrl || 'https://api.openai.com/v1')
+  if (baseUrl == null) return null
+  const model = window.prompt('模型名', existing?.model || '')
+  if (model == null) return null
+  const apiKey = window.prompt('API Key（留空则保留原值）', '')
+  if (apiKey == null) return null
+  return {
+    ...existing,
+    name: existing?.name || model || baseUrl,
+    baseUrl: baseUrl.trim(),
     model: model.trim(),
-    extraBody: existing ? existing.extraBody : DEFAULT_EXTRA_BODY
+    ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {})
   }
-  if (existing) data.id = existing.id
-  return data
 }
 
 const saveExtra = (value) => {
-  const c = readConfig()
-  const parsed = parseExtraBody(value)
-  if (parsed.error) {
-    showResult({ ok: false, title: '额外参数未保存', detail: parsed.error, hint: '修正 JSON 后重新编辑' }, 'error')
-    return false
+  try {
+    const parsed = parseExtraBody(value)
+    setGlobal({ extraBody: parsed })
+    showResult({ ok: true, text: '额外请求参数已保存' })
+    render()
+  } catch (e) {
+    showResult({ ok: false, text: `JSON 解析失败：${e.message}` })
   }
-  upsertProvider({ id: c.providerId, extraBody: value })
-  const desc = value === '{}' ? '仅发送 OpenAI 标准字段（不注入厂商私有开关）' : `接口额外参数：${value}`
-  showResult({ ok: true, title: '已保存', detail: `「${c.name}」${desc}` }, 'info')
-  return true
 }
 
 const runTest = async () => {
-  const btn = $('sczh-llm-test')
-  btn.disabled = true
-  btn.textContent = '测试中…'
-  showResult({ ok: true, title: '测试中', detail: '正在使用当前供应商发起一次真实翻译请求…' }, 'info')
+  showResult({ ok: true, text: '正在测试…' }, 'ok')
   try {
     const res = await testConfig()
-    showResult(res, res.ok ? 'ok' : 'error')
+    showResult({ ok: !!res.ok, text: res.text || (res.ok ? '连接正常' : '连接失败') })
   } catch (e) {
-    showResult({
-      ok: false,
-      title: '测试流程异常',
-      detail: e && e.message ? e.message : String(e),
-      hint: '查看控制台完整堆栈'
-    }, 'error')
-  } finally {
-    btn.disabled = false
-    btn.textContent = '测试配置'
+    showResult({ ok: false, text: `测试失败：${e.message}` })
   }
 }
 
+const applyAiHost = (raw) => {
+  const checked = validateAiHost(raw)
+  if (!checked.ok) {
+    showResult({ ok: false, text: checked.error })
+    return false
+  }
+  config.ai_host = checked.value
+  saveConfig()
+  resetAIStoryCache()
+  $('sczh-ai-host').value = checked.value
+  renderChain()
+  showResult({
+    ok: true,
+    text: `已更新 AI 译文源为 ${checked.value}，AI 索引缓存已刷新；如之前已缓存过旧机翻译文，建议点击下方「清除本地译文缓存」后再重新进入剧情。`
+  })
+  return true
+}
+
 const bind = () => {
-  $('sczh-llm-close').addEventListener('click', () => panel.classList.add('hide'))
+  $('sczh-llm-close').addEventListener('click', () => {
+    $('sczh-llm-panel').classList.add('hide')
+  })
+
+  $('sczh-auto-on').addEventListener('click', () => {
+    config.auto = 'on'
+    saveConfig()
+    renderChain()
+    showResult({ ok: true, text: '机翻总开关已开启' })
+  })
+
+  $('sczh-ai-host-save').addEventListener('click', () => {
+    applyAiHost($('sczh-ai-host').value)
+  })
+  $('sczh-ai-host-reset').addEventListener('click', () => {
+    applyAiHost(DEFAULT_AI_HOST)
+  })
 
   $('sczh-llm-provider').addEventListener('change', (e) => {
-    if (!switchProvider(e.target.value)) return
+    switchProvider(e.target.value)
     render()
-    const c = readConfig()
-    showResult({
-      ok: true,
-      title: '已切换供应商',
-      detail: `当前：${c.name} · ${c.model}\n选择已保存到本机，立即生效。`
-    }, 'info')
+    showResult({ ok: true, text: '已切换供应商' })
   })
 
   $('sczh-llm-add').addEventListener('click', () => {
-    const data = promptProvider(null)
-    if (!data) return
-    const item = upsertProvider(data)
-    switchProvider(item.id)
+    const draft = promptProvider(null)
+    if (!draft) return
+    const saved = upsertProvider(draft)
+    if (saved && saved.id) switchProvider(saved.id)
     render()
-    showResult({ ok: true, title: '已新增供应商', detail: `「${item.name}」已保存并设为当前。` }, 'info')
+    showResult({ ok: true, text: '供应商已新增' })
   })
 
   $('sczh-llm-edit').addEventListener('click', () => {
     const id = getActiveId()
-    const current = listProviders().find(p => p.id === id)
-    if (!current) return
-    const data = promptProvider(current)
-    if (!data) return
-    upsertProvider(data)
+    const existing = listProviders().find((p) => p.id === id)
+    if (!existing) {
+      showResult({ ok: false, text: '没有可编辑的供应商' })
+      return
+    }
+    const draft = promptProvider(existing)
+    if (!draft) return
+    upsertProvider({ ...draft, id })
     render()
-    showResult({ ok: true, title: '已保存', detail: `「${data.name}」的配置已更新。` }, 'info')
+    showResult({ ok: true, text: '供应商已更新' })
   })
 
   $('sczh-llm-del').addEventListener('click', () => {
     const id = getActiveId()
-    const current = listProviders().find(p => p.id === id)
-    if (!current) return
-    if (!confirm(`确认删除供应商「${current.name}」？`)) return
-    if (!removeProvider(id)) {
-      showResult({ ok: false, title: '无法删除', detail: '至少需要保留一个供应商。' }, 'error')
+    if (!id) {
+      showResult({ ok: false, text: '没有可删除的供应商' })
       return
     }
+    removeProvider(id)
     render()
-    showResult({ ok: true, title: '已删除', detail: '已自动切换到剩余的供应商。' }, 'info')
+    showResult({ ok: true, text: '供应商已删除' })
   })
 
   $('sczh-llm-preset').addEventListener('change', (e) => {
-    if (e.target.value === 'custom') return
     const preset = THINK_OFF_PRESETS[Number(e.target.value)]
     if (!preset) return
-    $('sczh-llm-extra').value = preset.value
-    saveExtra(preset.value)
+    setGlobal({ extraBody: preset.body })
+    render()
+    showResult({ ok: true, text: `已应用预设：${preset.name}` })
   })
-
-  $('sczh-llm-extra').addEventListener('change', (e) => saveExtra(e.target.value.trim()))
 
   $('sczh-llm-temp').addEventListener('change', (e) => {
     const value = Number(e.target.value)
-    if (!isFinite(value) || value < 0 || value > 2) {
-      showResult({ ok: false, title: 'temperature 未保存', detail: '请输入 0 到 2 之间的数值。' }, 'error')
-      render()
+    if (!Number.isFinite(value) || value < 0 || value > 2) {
+      showResult({ ok: false, text: 'temperature 需在 0 到 2 之间' })
       return
     }
     setGlobal({ temperature: value })
-    showResult({ ok: true, title: '已保存', detail: `temperature = ${value}` }, 'info')
+    showResult({ ok: true, text: 'temperature 已保存' })
   })
 
   const saveBatchSize = (raw) => {
     const value = Number(raw)
     if (!Number.isInteger(value) || value < MIN_BATCH_SIZE || value > MAX_BATCH_SIZE) {
-      showResult({
-        ok: false,
-        title: '单次翻译行数未保存',
-        detail: `请输入 ${MIN_BATCH_SIZE} 到 ${MAX_BATCH_SIZE} 之间的整数。`
-      }, 'error')
+      showResult({ ok: false, text: `单次翻译行数需为 ${MIN_BATCH_SIZE}–${MAX_BATCH_SIZE} 的整数` })
       render()
       return
     }
     setGlobal({ batchSize: value })
+    showResult({ ok: true, text: `单次翻译行数已设为 ${value}` })
     render()
-    showResult({ ok: true, title: '已保存', detail: `单次翻译行数 = ${value} 行` }, 'info')
   }
-
-  $('sczh-llm-batch-preset').addEventListener('change', (e) => {
-    if (e.target.value === 'custom') {
-      $('sczh-llm-batch-size').focus()
-      return
-    }
-    saveBatchSize(e.target.value)
-  })
-
+  $('sczh-llm-batch-preset').addEventListener('change', (e) => saveBatchSize(e.target.value))
   $('sczh-llm-batch-size').addEventListener('change', (e) => saveBatchSize(e.target.value))
 
   $('sczh-llm-enabled').addEventListener('change', (e) => {
     setGlobal({ enabled: e.target.checked })
-    showResult({ ok: true, title: '已保存', detail: `自有 LLM：${e.target.checked ? '启用' : '停用'}` }, 'info')
+    renderChain()
+    showResult({ ok: true, text: e.target.checked ? '已启用自有 LLM' : '已停用自有 LLM' })
   })
 
   $('sczh-llm-skip').addEventListener('change', (e) => {
     setGlobal({ skipCaiyun: e.target.checked })
-    showResult({
-      ok: true,
-      title: '已保存',
-      detail: e.target.checked ? '已完全禁用彩云，机翻只走自有大模型。' : '自有大模型优先，失败后才用彩云兜底。'
-    }, 'info')
+    renderChain()
+    showResult({ ok: true, text: e.target.checked ? '已禁用彩云兜底' : '已启用彩云兜底' })
   })
-
-  $('sczh-llm-test').addEventListener('click', runTest)
 
   $('sczh-llm-clear-cache').addEventListener('click', () => {
-    const n = clearTransCache()
-    showResult({
-      ok: true,
-      title: '已清除',
-      detail: n > 0
-        ? `已清除 ${n} 段本地保存的机翻译文，下次进入这些剧情会重新翻译。`
-        : '当前没有本地保存的机翻译文。'
-    }, 'info')
+    const count = clearTransCache()
+    showResult({ ok: true, text: `已清除 ${count} 条本地译文缓存，重新进入剧情即可重译。` })
   })
+
+  $('sczh-llm-extra').addEventListener('change', (e) => saveExtra(e.target.value))
+
+  $('sczh-llm-test').addEventListener('click', () => { runTest() })
 }
 
+let inserted = false
 const insert = () => {
-  const host = document.body || document.documentElement
-  host.insertAdjacentHTML('beforeend', html)
-  panel = $('sczh-llm-panel')
-  bind()
+  if (inserted) return
   inserted = true
+  document.body.insertAdjacentHTML('beforeend', html)
+  bind()
 }
 
-/** @param {{autoTest?: boolean}} options 打开面板；autoTest=true 时自动发起测试 */
 const openLLMPanel = (options = {}) => {
-  if (!inserted) insert()
-  panel.classList.remove('hide')
+  insert()
   render()
-  if (options.autoTest) runTest()
+  $('sczh-llm-panel').classList.remove('hide')
+  if (options && options.autoTest) runTest()
 }
 
-export { openLLMPanel, runTest }
+export { openLLMPanel, runTest, describeChain, applyAiHost }
 export default openLLMPanel

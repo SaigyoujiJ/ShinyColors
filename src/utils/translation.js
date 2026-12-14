@@ -355,9 +355,10 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
         throw e
       } finally {
         // 无论成功、失败还是中途抛错，都要收起按钮的「翻译中」状态
+        const partialDone = transSource === 'partial' && transStatus === 'ok'
         endTransProgress(
-          transStatus === 'ok' ? 'ok' : 'error',
-          transStatus === 'ok' ? '机翻完成' : (transHint || '机翻失败')
+          partialDone ? 'partial' : transStatus,
+          partialDone ? transHint : transStatus === 'ok' ? '机翻完成' : (transHint || '机翻失败')
         )
       }
     }

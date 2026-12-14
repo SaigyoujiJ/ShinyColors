@@ -42,7 +42,7 @@ const getStoryMap = (csv, isAI) => {
     }
   })
   if (isAI) {
-    storyMap.set('isAI', `这段剧情由上游预生成译文机翻（${translator}）`)
+    storyMap.set('isAI', `这段剧情由预生成 AI 译文机翻（${translator}）`)
   }
   return storyMap
 }
@@ -96,13 +96,17 @@ const getStory = async (name) => {
 }
 
 const getAIStory = async (name) => {
+  // ai_host 可能是空值或被写成裸域名：先规范化，非 http(s) 一律当没有配置，
+  // 否则会拼出 /story.json 这种相对路径，误读到本站的人工译文索引。
+  const host = String(config.ai_host || '').trim().replace(/\/+$/, '')
+  if (!/^https?:\/\//.test(host)) return false
   if (!aiStoryIndex) {
     const cached = parseCachedMap(await getLocalData('story-ai.json'))
     if (cached) {
       aiStoryIndex = cached
     } else {
       const aiStoryIndexData = await retryOnce(
-        () => fetchData(`${config.ai_host}/story.json`), Array.isArray, 'LLM 译文索引 story.json'
+        () => fetchData(`${host}/story.json`), Array.isArray, 'LLM 译文索引 story.json'
       )
       const ok = Array.isArray(aiStoryIndexData)
       // 两次都失败时置为空索引：本页不再重复请求，但返回 false 让上层降级到彩云兜底
@@ -116,7 +120,7 @@ const getAIStory = async (name) => {
     } else {
       const fileName = aiStoryIndex.get(name)
       const csvStr = await retryOnce(
-        () => fetchData(`${config.ai_host}/story/${fileName}.csv`), isCsv, `LLM 译文 ${fileName}.csv`
+        () => fetchData(`${host}/story/${fileName}.csv`), isCsv, `LLM 译文 ${fileName}.csv`
       )
       if (!isCsv(csvStr)) return false
       const storyMap = parseStoryMap(csvStr, true)
@@ -152,5 +156,11 @@ const getCommStory = async () => {
   return commStoryMap
 }
 
-export { getStoryMap, getCommStory, getAIStory }
+/** 改了 ai_host 之后必须丢掉索引与已解析的 CSV，否则仍会命中旧源的缓存。 */
+const resetAIStoryCache = () => {
+  aiStoryIndex = null
+  aiStoryTemp.clear()
+}
+
+export { getStoryMap, getCommStory, getAIStory, resetAIStoryCache }
 export default getStory

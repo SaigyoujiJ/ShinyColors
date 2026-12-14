@@ -150,38 +150,35 @@ const transStory = async () => {
         if (storyMap) {
           startTrans(res, storyMap, commMap)
         } else if (config.auto === 'on') {
-          // ③ 自有大模型：先查本地缓存，miss 才实时调用模型。
-          // collectText 会就地替换通用译文，这一层失败必须回滚 data，否则
-          // 后面的 storyMap 查表拿到的是已被改写成中文的文本。
-          const snapshot = res.map(item => Object.assign({}, item))
-          let translated = false
+          // ② 预生成 AI（ai_host）：免费且即时，优先于任何实时机翻。
+          let aiStoryMap = false
           try {
-            translated = await autoTrans(res, name, false, false, {
-              engines: ['llm'],
-              silentOnFail: true
-            })
+            aiStoryMap = await getAIStory(name)
           } catch (e) {
             log(e)
           }
-          if (!translated) {
-            snapshot.forEach((item, i) => Object.assign(res[i], item))
-            // ④ 上游 ai 域名的一两年前预生成译文，只在自有 LLM 不可用时兜底
-            let aiStoryMap = false
+          if (aiStoryMap) {
+            startTrans(res, aiStoryMap, commMap)
+            if (!hasPendingTransProgress()) {
+              emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+            }
+          } else {
+            // ③ 自有大模型：先查本地缓存，miss 才实时调用模型。
+            // collectText 会就地替换通用译文，这一层失败必须回滚 data，否则
+            // 后面的 storyMap 查表拿到的是已被改写成中文的文本。
+            const snapshot = res.map(item => Object.assign({}, item))
+            let translated = false
             try {
-              aiStoryMap = await getAIStory(name)
+              translated = await autoTrans(res, name, false, false, {
+                engines: ['llm'],
+                silentOnFail: true
+              })
             } catch (e) {
               log(e)
             }
-            if (aiStoryMap) {
-              startTrans(res, aiStoryMap, commMap)
-              // 自有 LLM 失败时 end:error 已把按钮标红，这里把最终状态归位为完成。
-              // 但若有另一段剧情正在翻译，直接发 end 会提前结束它的进度显示，
-              // 那段自己的 endTransProgress 会负责归位。
-              if (!hasPendingTransProgress()) {
-                emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
-              }
-            } else {
-              // ⑤ 彩云小译：最后兜底
+            if (!translated) {
+              snapshot.forEach((item, i) => Object.assign(res[i], item))
+              // ④ 彩云小译：最后兜底
               try {
                 await autoTrans(res, name, false, false, { engines: ['caiyun'] })
               } catch (e) {
