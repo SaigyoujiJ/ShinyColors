@@ -53,6 +53,10 @@ export const translateCloud = async (storyId, rows, cfg, progress, onIssue = () 
   // 与 out 等长：记录每行实际命中的模型名，未命中保持 null
   const rowModels = rows.map(() => null)
   const batches = []
+  // 整话完成度追踪：只有「零缺失 + 真的动过服务端状态」才需要回报 /v1/complete
+  let skippedByLimit = false
+  let didTranslate = false
+  let sawIncomplete = false
   let batch = [], size = 0, bytes = 0, textBytes = 0
   const encoder = new TextEncoder()
   rows.forEach((row, i) => {
@@ -60,6 +64,7 @@ export const translateCloud = async (storyId, rows, cfg, progress, onIssue = () 
     const n = encoder.encode(JSON.stringify(row)).length
     const lineBytes = encoder.encode(row.text).length
     if (row.text.length > 1500 || row.name.length > 100 || row.id.length > 100 || n > 30000) {
+      skippedByLimit = true
       onIssue('台词超出接口限制')
       return
     }
@@ -76,7 +81,8 @@ export const translateCloud = async (storyId, rows, cfg, progress, onIssue = () 
     const body = { storyId, lines: ids.map(i => rows[i]), batch: index + 1, batches: batches.length }
     const request = async path => {
       progress(index + 1, batches.length, path === '/v1/lookup' ? '查询云端缓存' : '云端翻译')
-      const { translations, models } = await cloudRequest(path, body)
+      const { translations, models, storyComplete } = await cloudRequest(path, body)
+      if (storyComplete !== true) sawIncomplete = true
       if (!Array.isArray(translations) || translations.length !== ids.length || !translations.every(t => (path === '/v1/lookup' && t === null) || (typeof t === 'string' && t.trim()))) throw Error('invalid response')
       const hasModels = Array.isArray(models) && models.length === ids.length
       translations.forEach((t, j) => {
@@ -90,7 +96,10 @@ export const translateCloud = async (storyId, rows, cfg, progress, onIssue = () 
     const translating = canSpend && cloudConfig().allowTranslate
     try {
       await request(translating ? '/v1/translate' : '/v1/lookup')
-      if (translating) consecutiveFailures = 0
+      if (translating) {
+        didTranslate = true
+        consecutiveFailures = 0
+      }
     } catch (err) {
       onIssue(`第 ${index + 1} 批${failureLabel(err)}`)
       if (err.status === 401 || !translating) break
@@ -99,6 +108,19 @@ export const translateCloud = async (storyId, rows, cfg, progress, onIssue = () 
       canSpend = err.status === 502 && err.data?.error === 'model_output' && ++consecutiveFailures < 2
       try { await request('/v1/lookup') } catch { break }
     }
+  }
+  // 整话零缺失时上报完成，供公开库导出；上报失败绝不影响已拿到的译文
+  const totalLines = rows.reduce((n, r) => n + (r.text.trim() ? 1 : 0), 0)
+  const allTranslated = !skippedByLimit && batches.length > 0 && out.every(v => typeof v === 'string')
+  if (
+    allTranslated &&
+    cloudConfig().enabled &&
+    !String(storyId).startsWith('type-text/') &&
+    (didTranslate || sawIncomplete)
+  ) {
+    try {
+      await cloudRequest('/v1/complete', { storyId, totalLines })
+    } catch {}
   }
   // 兼容既有调用方：返回值仍是 out 数组，模型信息挂在不可枚举属性上
   Object.defineProperty(out, 'models', { value: rowModels })

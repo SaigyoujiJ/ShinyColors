@@ -48,7 +48,16 @@ const makeFixture = () => {
     path.join(dir, 'src/utils/x64hash128.js')
   )
 
-  w('src/utils/cloud.js', `export const cloudConfig = () => globalThis.testCloud || { enabled:false }; export const cloudRequest = (...args) => globalThis.testRequest(...args)`)
+  // 完成度上报不参与本测试的请求计数（/v1/complete 由 verify-cloud-hint.mjs 覆盖），
+  // 其余响应对齐一个「已完整」的服务端，避免影响既有的缓存/部分命中断言。
+  w('src/utils/cloud.js', [
+    "export const cloudConfig = () => globalThis.testCloud || { enabled: false };",
+    "export const cloudRequest = async (path, body) => {",
+    "  if (path === '/v1/complete') return {};",
+    "  const r = await globalThis.testRequest(path, body);",
+    "  return { storyComplete: true, ...(r || {}) };",
+    "};"
+  ].join('\n'))
   w('src/state.js', `
 export const state = {
   order: [],
