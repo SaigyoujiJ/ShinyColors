@@ -1,17 +1,27 @@
 import { isHttpHost } from './aiHost'
 
 /**
- * 「当前生效链路」的纯函数描述，便于面板渲染与单元测试。
+ * 把当前配置归纳成「实际会走的通道」一句话，供配置面板顶部展示。
+ * 纯函数、无依赖，便于单独测试。
  *
- * 开源版链路：人工译文 →（合法 ai_host）预生成 AI →（启用自有 LLM）自有 LLM →（彩云可用）彩云
+ * - 云端已配对并启用：人工译文 → 私人云端 →（允许时）本机 LLM →（允许时）预生成 AI → 彩云
+ * - 未启用云端：人工译文 →（合法 ai_host）预生成 AI →（启用时）自有 LLM → 彩云
  */
-export const describeChain = ({ auto = 'on', aiHost = '', llm = { enabled: false }, caiyun = false } = {}) => {
-  const active = auto === 'on'
-  const parts = ['人工译文']
-  if (isHttpHost(aiHost)) parts.push('预生成 AI')
-  if (llm && llm.enabled) parts.push('自有 LLM')
-  if (caiyun) parts.push('彩云')
-  return { active, parts, text: parts.join(' → ') }
+const describeChain = (state = {}) => {
+  const { auto = 'off', cloud = {}, aiHost = '', llm = {}, caiyun = true } = state
+  const steps = ['人工译文']
+  const cloudOn = !!(cloud.paired && cloud.enabled)
+  if (cloudOn) {
+    steps.push('私人云端')
+    if (cloud.allowLocal && llm.enabled) steps.push('本机 LLM')
+    if (cloud.allowUpstream) steps.push('预生成 AI')
+  } else {
+    if (isHttpHost(aiHost)) steps.push('预生成 AI')
+    if (llm.enabled) steps.push('自有 LLM')
+  }
+  if (caiyun) steps.push('彩云')
+  return { text: steps.join(' → '), active: auto === 'on' }
 }
 
+export { describeChain }
 export default describeChain

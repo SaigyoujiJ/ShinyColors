@@ -7,7 +7,7 @@ import { version, scriptVersion } from '../package.json'
 
 // @version 独立于 package.json 的 version，避免油猴发版时触发 fetch.js 跳过本地 manifest 缓存
 const banner = `// ==UserScript==
-// @name         偶像大师ShinyColors汉化（自有 LLM 兜底版）
+// @name         偶像大师ShinyColors汉化（saigyouji自用版）
 // @namespace    https://github.com/SaigyoujiJ/ShinyColors
 // @version      ${scriptVersion || version}
 // @description  官方数据源 + 本机自有 LLM 兜底；录剧情视频到公开网站请先取得译者同意
@@ -16,8 +16,12 @@ const banner = `// ==UserScript==
 // @match        https://shinycolors.enza.fun/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
+// @connect      api.imassc.page
 // @connect      api.interpreter.caiyunai.com
 // @connect      translate.google.cn
 // @connect      fanyi.baidu.com

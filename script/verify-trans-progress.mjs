@@ -138,6 +138,10 @@ check('translating 已恢复', cont.classList.contains('translating'))
 check('失败态已清除', !cont.classList.contains('trans-error'))
 check('文字显示批次进度', textEl.textContent === '2/3', textEl.textContent)
 
+start()
+end('partial', '云端部分命中：14 句保留原文')
+check('部分结果不显示全部完成', textEl.textContent === '部分' && !cont.classList.contains('trans-done') && cont.title.includes('14 句'))
+
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)
   process.exit(1)

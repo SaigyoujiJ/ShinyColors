@@ -14,6 +14,8 @@ import {
 } from './llmTransCache'
 import { buildSpeakerRegistry, buildTermEntries } from './llmPrompt'
 import retryOnce from './retry'
+import x64hash128 from './x64hash128'
+import { formatCloudHint } from './cloudStory'
 
 const joinBr = (list, br, transArr) => {
   br.forEach(count => {
@@ -166,8 +168,12 @@ const collectText = (data, commMap, typeTextMap) => {
         } else {
           textInfo.push({ key, index })
           textList.push(text)
-          // autoTrans 先于 transSpeaker 执行，此时 speaker 还是日文原文
-          speakerList.push(item && item.speaker ? String(item.speaker) : '')
+          // autoTrans 先于 transSpeaker 执行，此时 speaker 还是日文原文。
+          // 主页评论等条目把说话人放在 speakerName，两种字段都要认。
+          const rawSpeaker = item && (item.speaker || item.speakerName)
+            ? String(item.speaker || item.speakerName)
+            : ''
+          speakerList.push(rawSpeaker)
         }
       }
     })
@@ -225,6 +231,7 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
   const { textInfo, textList, speakerList } = collectText(data, commMap, typeTextMap)
   if (!textInfo.length) return true
 
+  const cloud = options.cloud
   const engines = Array.isArray(options.engines) ? options.engines : ['llm', 'caiyun']
   const enableLlm = engines.includes('llm')
   const enableCaiyun = engines.includes('caiyun')
@@ -247,7 +254,10 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
     version: config.version,
     hashes: fetchInfo.data?.hashes
   } : null
-  const llmCacheKey = canCache && llmEnabled
+  // 云端在场且关闭了本地回退时，本地 LLM 缓存不参与任何一级命中：否则旧的
+  // 自有大模型译文会截胡云端结果，用户看到的仍是本地旧译。
+  const llmCacheEligible = !cloud || cloud.allowLocal === true
+  const llmCacheKey = llmCacheEligible && canCache && llmEnabled
     ? makeLlmCacheKey(Object.assign({}, keyArgs, { llm: llmCfg }))
     : null
   // 不带模型配置的输入指纹，供彩云内存缓存绑定原文 / 说话人 / 词表版本。
@@ -257,13 +267,34 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
   // 模型、改 temperature / extraBody、改原文都可能发生，只用 storyKey 会返回
   // 旧译文；彩云结果也绝不能被随后 engines:['llm'] 的调用命中。
   // dev 下 canCache 为 false，两级缓存的读写都跳过。
+  // 云端优先：开启云端且关闭本地回退时，磁盘上的旧本地 LLM 缓存不能截胡云端译文。
+  // 顺序固定为「云端命中 → 本机 LLM 命中 → 彩云命中」，与下游实际请求顺序一致。
+  // v2：早期版本只缓存了「私人云端译文」这句文案；升级键名让老剧情重新命中
+  // Worker 侧缓存一次（不调用模型），顺带刷新出带模型型号的新提示。
+  const cloudKey = cloud && inputKey ? `cloud:v2:${inputKey}` : null
+  let cached = null
+  let cacheSource = 'none'
+  if (cloudKey) {
+    const hit = memGet(cloudKey)
+    if (hit) {
+      cached = hit
+      cacheSource = 'cloud'
+    } else {
+      const diskHit = readLlmCache(cloudKey, textList)
+      if (diskHit) {
+        cached = memSet(cloudKey, {
+          list: diskHit.list, hint: diskHit.hint, status: 'ok'
+        })
+        cacheSource = 'cloud'
+      }
+    }
+  }
   const memKeys = []
   if (llmCacheKey) memKeys.push({ key: `llm:${llmCacheKey}`, source: 'llm' })
   if (enableCaiyun && inputKey) memKeys.push({ key: `caiyun:${inputKey}`, source: 'caiyun' })
 
-  let cached = null
-  let cacheSource = 'none'
   for (const item of memKeys) {
+    if (cached) break
     const hit = memGet(item.key)
     if (hit) {
       cached = hit
@@ -280,6 +311,7 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
       cacheSource = 'llm'
     }
   }
+  if (cached && !cached.status) cached = { ...cached, status: 'ok' }
   const hasCache = !!cached
   let fixedTransList = []
   let transHint = ''
@@ -296,9 +328,9 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
     // trans_api 只约束彩云通道。自有 LLM 是本地配置，不该被上游 manifest
     // 的一个字段关掉——上游把它改成别的值时自己的模型仍要能用。
     const caiyunAvailable = enableCaiyun && transApi === 'caiyun' && !llm.skipCaiyun
-    const llmAvailable = enableLlm && llm.enabled
+    const llmAvailable = enableLlm && llm.enabled && (!cloud || cloud.allowLocal)
 
-    if (!llmAvailable && !caiyunAvailable) {
+    if (!cloud && !llmAvailable && !caiyunAvailable) {
       transStatus = 'error'
       transHint = '机翻失败：未配置可用的翻译通道'
     } else {
@@ -315,7 +347,60 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
 
         // 第一优先：自有大模型。失败的批已在 callLLM 内单独重试 1 次，
         // 这里不再整段重跑，避免重复请求已成功的批。
-        if (llmAvailable) {
+        if (cloud) {
+          // Worker 的缓存键是 sha256([storyId, id, name, text])，而 weakId 回查
+          // 只支持 :text / :select。界面文本没有 item.id，若沿用 row-${index}
+          // 会随编队/刷新顺序变化而重复付费，因此 stableRowId 模式下用内容哈希。
+          const rows = textInfo.map(({ index, key }, i) => {
+            const rawId = data[index] ? data[index].id : null
+            let id
+            if (options.stableRowId) {
+              const trimmed = rawId == null ? '' : String(rawId).trim()
+              // Worker 限制 id <= 100 字符，超长 id 直接回退内容哈希，避免整行被拒
+              id = trimmed && trimmed.length <= 64 && !/^0+$/.test(trimmed)
+                ? `${trimmed}:${key}`
+                : `h-${x64hash128(fixedTextList[i]).slice(0, 16)}:${key}`
+            } else {
+              id = `${rawId || `row-${index}`}:${key}`
+            }
+            return { id, name: speakerList[i], text: fixedTextList[i] }
+          })
+          let issue = ''
+          const partial = await options.translateCloud(name, rows, cloud, (current, total, label) =>
+            emitLLMProgress({ phase: 'progress', current: current - 1, total, message: `${label} ${current}/${total}` }),
+          reason => { if (!issue) issue = reason })
+          const cloudModels = Array.isArray(partial?.models) ? partial.models : []
+          const missing = rows.map((_, i) => i).filter(i => partial[i] == null)
+          if (missing.length && llmAvailable) {
+            const speakerListForMissing = missing.map(i => speakerList[i])
+            const missingText = missing.map(i => fixedTextList[i])
+            const local = await llmTrans(missingText, speakerListForMissing)
+            if (acceptsLlmResult(local, missingText)) missing.forEach((i, j) => { partial[i] = local[j] })
+          }
+          const remaining = missing.filter(i => partial[i] == null)
+          if (!remaining.length) {
+            transList = partial
+            transHint = formatCloudHint({
+              models: cloudModels,
+              usedLocal: missing.length > 0,
+              localModel: llm?.model,
+              remaining: 0
+            })
+            transSource = 'cloud'
+          } else if (partial.some(t => t && t.trim())) {
+            transList = partial.map((t, i) => t ?? fixedTextList[i])
+            transHint = formatCloudHint({
+              models: cloudModels,
+              usedLocal: false,
+              localModel: llm?.model,
+              remaining: remaining.length,
+              issue
+            })
+            transSource = 'partial'
+          } else {
+            transHint = issue || '云端缓存未命中'
+          }
+        } else if (llmAvailable) {
           transList = await llmTrans(fixedTextList, speakerList)
           if (acceptsLlmResult(transList, fixedTextList)) {
             transHint = '这段剧情由自有大模型机翻'
@@ -338,7 +423,9 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
 
         if (!transList.length) {
           transStatus = 'error'
-          if (llmAvailable && caiyunAvailable) {
+          if (cloud) {
+            transHint = '云端翻译未完成：' + (transHint || '未收到译文')
+          } else if (llmAvailable && caiyunAvailable) {
             transHint = '机翻失败：自有大模型与彩云小译均未返回译文（失败批次已重试 1 次）'
           } else if (llmAvailable) {
             transHint = '机翻失败：自有大模型未返回译文（失败批次已重试 1 次）'
@@ -366,7 +453,10 @@ const autoTrans = async (data, name, printText, skip = false, options = {}) => {
     // 失败结果不入缓存：下次进入该剧情仍会重新尝试，避免一次抖动锁死整段
     if (transStatus === 'ok' && fixedTransList.length) {
       const entry = { list: fixedTransList, hint: transHint, status: transStatus }
-      if (transSource === 'llm' && llmCacheKey) {
+      if (transSource === 'cloud' && cloudKey) {
+        memSet(cloudKey, entry)
+        writeLlmCache(cloudKey, { list: fixedTransList, hint: transHint, source: textList })
+      } else if (transSource === 'llm' && llmCacheKey) {
         memSet(`llm:${llmCacheKey}`, entry)
         // 只持久化自有大模型的成功译文：彩云走上游共享通道，不消耗用户 token。
         // source 传原文逐句，让写入校验与 acceptsLlmResult 使用同一套规则。

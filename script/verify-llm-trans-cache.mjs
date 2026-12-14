@@ -276,6 +276,10 @@ export const buildSpeakerRegistry = () => []
 export const buildTermEntries = () => []
 `)
   w('src/utils/retry.js', `export default async (fn) => fn()`)
+  // translation.js 现在从 cloudStory 取提示文案格式；cloud.js 只需满足导入
+  w('src/utils/cloudStory.js', fs.readFileSync(path.join(root, 'src/utils/cloudStory.js'), 'utf8')
+    .replaceAll("from './cloud'", "from './cloud.js'"))
+  w('src/utils/cloud.js', `export const cloudConfig = () => ({ enabled: false })\nexport const cloudRequest = async () => { throw new Error('unused in fixture') }`)
 
   return {
     dir,
@@ -543,6 +547,90 @@ const tBlank2 = await reloadPage()
 const callsBlank = state.llmCalls
 await tBlank2.default(makeBlankData(), BLANK_NAME)
 check('重载后仍命中缓存，不重复调用模型', state.llmCalls === callsBlank)
+
+console.log('\n[接线：云端优先，旧的本地 LLM 缓存不截胡]')
+bCache.clear()
+const CLOUD_A = 'cloud-priority-a.json'
+const tPrior = await fx.loadTranslation()
+await tPrior.default(makeData(), CLOUD_A)
+check('先跑一次本地 LLM 并写入本地缓存', countKeys() === 1, `${countKeys()} 条`)
+
+const cloudCallsA = []
+state.llmCalls = 0
+const dataA = makeData()
+const okA = await tPrior.default(dataA, CLOUD_A, false, false, {
+  cloud: { enabled: true, allowLocal: false, allowTranslate: true, allowUpstream: true },
+  translateCloud: async (name, rows) => {
+    cloudCallsA.push(rows.length)
+    return rows.map(r => 'CLOUD:' + r.text)
+  }
+})
+check('云端 + allowLocal=false 时命中云端', okA === true && dataA[0].text === 'CLOUD:こんにちは', dataA[0] && dataA[0].text)
+check('云端开启且关闭回退时不误用旧的本地 LLM 缓存', state.llmCalls === 0, `llmCalls=${state.llmCalls}`)
+check('云端只发起一次请求', cloudCallsA.length === 1)
+
+bCache.clear()
+const CLOUD_B = 'cloud-priority-b.json'
+const tFallback = await fx.loadTranslation()
+await tFallback.default(makeData(), CLOUD_B)
+const cloudCallsB = []
+state.llmCalls = 0
+const dataB = makeData()
+const okB = await tFallback.default(dataB, CLOUD_B, false, false, {
+  cloud: { enabled: true, allowLocal: true, allowTranslate: true, allowUpstream: true },
+  translateCloud: async (name, rows) => {
+    cloudCallsB.push(1)
+    return rows.map(r => 'CLOUD:' + r.text)
+  }
+})
+check('allowLocal=true 时本地缓存仍可作为回退', okB === true && dataB[0].text === '译文0:こんにちは', dataB[0] && dataB[0].text)
+check('回退命中本地缓存时不请求云端', cloudCallsB.length === 0)
+check('回退命中本地缓存时不再调用模型', state.llmCalls === 0, `llmCalls=${state.llmCalls}`)
+
+console.log('\n[接线：云端提示带模型型号]')
+bCache.clear()
+const hintText = () => (state.hints[state.hints.length - 1] || {}).text || ''
+const makeThree = () => [{ text: 'あ', speaker: '' }, { text: 'い', speaker: '' }, { text: 'う', speaker: '' }]
+const withModels = (list, models) => Object.assign(list.slice(), { models })
+const runCloud = async (name, response, data = makeData(), options = {}) => {
+  state.hints = []
+  const t = await fx.loadTranslation()
+  const calls = []
+  const ok = await t.default(data, name, false, false, Object.assign({
+    cloud: { enabled: true, allowLocal: false, allowTranslate: true, allowUpstream: true },
+    translateCloud: async () => { calls.push(1); return response }
+  }, options))
+  return { ok, data, calls, hint: hintText() }
+}
+
+const one = await runCloud('hint-single.json', withModels(['C1', 'C2'], ['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash']))
+check('单模型提示带型号', one.hint === '私人云端译文（MiniMax-M3.1-Flash）', one.hint)
+
+const mixed = await runCloud('hint-mixed.json',
+  withModels(['C1', 'C2', 'C3'], ['hy4-flash', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash']),
+  makeThree())
+check('混合模型按频次主模型在前',
+  mixed.hint === '私人云端译文（MiniMax-M3.1-Flash + hy4-flash）', mixed.hint)
+
+const partial = await runCloud('hint-partial.json', withModels([null, 'C2'], ['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash']))
+check('部分命中提示带型号',
+  partial.hint === '云端部分命中（MiniMax-M3.1-Flash）：1 句保留原文', partial.hint)
+
+state.llmEnabled = true
+const both = await runCloud('hint-both.json', withModels([null, 'C2'], ['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash']), makeData(),
+  { cloud: { enabled: true, allowLocal: true, allowTranslate: true, allowUpstream: true } })
+check('云端+本地补译带双方型号',
+  both.hint === '私人云端（MiniMax-M3.1-Flash）与本地 LLM（model-a）补译', both.hint)
+
+const bare = await runCloud('hint-bare.json', ['C1', 'C2'])
+check('服务端未返回 models 时退回旧文案', bare.hint === '私人云端译文', bare.hint)
+
+// 二次进入：本地缓存命中，提示保留型号且不再请求云端
+const beforeLlm = state.llmCalls
+const again = await runCloud('hint-single.json', withModels(['ZZ', 'ZZ'], ['wrong-model']))
+check('二次进入命中本地缓存', again.calls.length === 0)
+check('命中缓存后提示仍带型号', again.hint.includes('MiniMax-M3.1-Flash'), again.hint)
+check('二次进入不再调用模型', state.llmCalls === beforeLlm, `llmCalls=${state.llmCalls}`)
 
 if (fails.length) {
   console.log(`\n失败 ${fails.length} 项：${fails.join(' / ')}`)

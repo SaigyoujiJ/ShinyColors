@@ -1,4 +1,6 @@
-import { log, replaceWrap, fixWrap, trim, uniqueStoryId } from '../utils/index'
+import { cloudConfig } from '../utils/cloud'
+import { translateCloud } from '../utils/cloudStory'
+import { log, replaceWrap, trim, uniqueStoryId } from '../utils/index'
 import config from '../config'
 import showStoryTool from '../utils/story-tool'
 import getStory, { getCommStory, getAIStory } from '../store/story'
@@ -147,30 +149,21 @@ const transStory = async () => {
         } catch (e) {
           log(e)
         }
+        const cloud = cloudConfig()
+        const cloudOptions = cloud.enabled ? { cloud, translateCloud } : {}
         if (storyMap) {
+          // 人工译文文件读取并解析成功（含空 Map）即直接走人工 + 通用渲染。
+          // 不再按缺口触发云端 / 本地 LLM / 上游 / 彩云，空译、纯标点、缺日文
+          // 正文或选项都保持原样，由人工层自己决定覆盖范围。
           startTrans(res, storyMap, commMap)
         } else if (config.auto === 'on') {
-          // ② 预生成 AI（ai_host）：免费且即时，优先于任何实时机翻。
-          let aiStoryMap = false
-          try {
-            aiStoryMap = await getAIStory(name)
-          } catch (e) {
-            log(e)
-          }
-          if (aiStoryMap) {
-            startTrans(res, aiStoryMap, commMap)
-            if (!hasPendingTransProgress()) {
-              emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
-            }
-          } else {
-            // ③ 自有大模型：先查本地缓存，miss 才实时调用模型。
-            // collectText 会就地替换通用译文，这一层失败必须回滚 data，否则
-            // 后面的 storyMap 查表拿到的是已被改写成中文的文本。
+          if (cloud.enabled) {
+            // 私人云端优先：人工 → 私人云端（→ 本机 LLM 若允许）→ 预生成 AI（若允许）→ 彩云
             const snapshot = res.map(item => Object.assign({}, item))
             let translated = false
             try {
               translated = await autoTrans(res, name, false, false, {
-                engines: ['llm'],
+                ...cloudOptions, engines: ['llm'],
                 silentOnFail: true
               })
             } catch (e) {
@@ -178,12 +171,58 @@ const transStory = async () => {
             }
             if (!translated) {
               snapshot.forEach((item, i) => Object.assign(res[i], item))
-              // ④ 彩云小译：最后兜底
+              let aiStoryMap = false
               try {
-                await autoTrans(res, name, false, false, { engines: ['caiyun'] })
+                if (cloud.allowUpstream) aiStoryMap = await getAIStory(name)
               } catch (e) {
                 log(e)
-                showAiTransHint('机翻失败：翻译流程异常', 'error')
+              }
+              if (aiStoryMap) {
+                startTrans(res, aiStoryMap, commMap)
+                if (!hasPendingTransProgress()) {
+                  emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+                }
+              } else {
+                try {
+                  await autoTrans(res, name, false, false, { engines: ['caiyun'] })
+                } catch (e) {
+                  log(e)
+                  showAiTransHint('机翻失败：翻译流程异常', 'error')
+                }
+              }
+            }
+          } else {
+            // 未启用云端：预生成 AI（ai_host）优先，其次自有 LLM，最后彩云
+            let aiStoryMap = false
+            try {
+              aiStoryMap = await getAIStory(name)
+            } catch (e) {
+              log(e)
+            }
+            if (aiStoryMap) {
+              startTrans(res, aiStoryMap, commMap)
+              if (!hasPendingTransProgress()) {
+                emitLLMProgress({ phase: 'end', status: 'ok', current: 0, total: 0, message: '翻译完成' })
+              }
+            } else {
+              const snapshot = res.map(item => Object.assign({}, item))
+              let translated = false
+              try {
+                translated = await autoTrans(res, name, false, false, {
+                  engines: ['llm'],
+                  silentOnFail: true
+                })
+              } catch (e) {
+                log(e)
+              }
+              if (!translated) {
+                snapshot.forEach((item, i) => Object.assign(res[i], item))
+                try {
+                  await autoTrans(res, name, false, false, { engines: ['caiyun'] })
+                } catch (e) {
+                  log(e)
+                  showAiTransHint('机翻失败：翻译流程异常', 'error')
+                }
               }
             }
           }
