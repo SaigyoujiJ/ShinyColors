@@ -99,6 +99,60 @@ check('はづき 只命中 staff 叶月', hitHazuki.some(p => p.id === staff.id)
 const hitNichika = prompt.matchProfiles(registry, ['にちか、おはよう'], [])
 check('台词中的 にちか 只命中偶像日花', hitNichika.some(p => p.id === idol.id) && !hitNichika.some(p => p.id === staff.id))
 
+console.log('\n[283Pro 昵称与反向角色注入]')
+const sysOnly = (lines, speakers = []) =>
+  prompt.buildSystemPrompt({ base: '', registry, terms, lines, speakers })
+const hasTermLine = (text, source, target) => text.includes(`- ${source} → ${target}`)
+const hasProfileTag = (text, zh) => text.includes(`- ${zh}：`)
+{
+  const p = sysOnly(['ちょこ先輩、これ見て！'], ['果穂'])
+  check('ちょこ先輩 命中术语', hasTermLine(p, 'ちょこ先輩', '巧可前辈（园田智代子的昵称）'))
+  check('ちょこ先輩 不额外命中短词 ちょこ', !hasTermLine(p, 'ちょこ', '巧可（园田智代子的昵称）'))
+  check('ちょこ先輩 反向注入 园田智代子 + 小宫果穗',
+    hasProfileTag(p, '园田 智代子') && hasProfileTag(p, '小宫 果穗'))
+
+  const c = sysOnly(['ちょこって呼んでね'])
+  check('ちょこ 独立昵称命中术语', hasTermLine(c, 'ちょこ', '巧可（园田智代子的昵称）'))
+  check('ちょこ 独立昵称注入 园田智代子', hasProfileTag(c, '园田 智代子'))
+
+  const chocoIdol = sysOnly(['チョコアイドル'])
+  check('チョコアイドル 命中称号术语', hasTermLine(chocoIdol, 'チョコアイドル', '巧克力偶像（园田智代子的称号）'))
+  check('チョコアイドル 注入 园田智代子', hasProfileTag(chocoIdol, '园田 智代子'))
+
+  for (const line of ['ちょこっと休もう', 'ちょこちょこ動く', 'ちょこんと座る', 'チョコ食べる']) {
+    const n = sysOnly([line])
+    check(`防误伤：${line} 不命中 ちょこ 术语`, !n.includes('巧可（园田智代子的昵称）'))
+    check(`防误伤：${line} 不注入 园田智代子`, !hasProfileTag(n, '园田 智代子'))
+  }
+  const fy = sysOnly(['ふゆやすみ'])
+  check('防误伤：ふゆやすみ 不命中 ふゆ 术语', !hasTermLine(fy, 'ふゆ', '冬优（黛冬优子的自称/昵称）'))
+  check('防误伤：ふゆやすみ 不注入 黛冬优子', !hasProfileTag(fy, '黛 冬优子'))
+}
+{
+  const cases = [
+    ['こがたん', '小恋钟（月冈恋钟的爱称）', '月冈 恋钟'],
+    ['まみみん', '小摩美美（田中摩美美的爱称）', '田中 摩美美'],
+    ['さくやん', '小咲耶（白濑咲耶的爱称）', '白濑 咲耶'],
+    ['きりりん', '小雾子（幽谷雾子的爱称）', '幽谷 雾子'],
+    ['なーちゃん', '小奈（大崎甘奈的爱称）', '大崎 甘奈'],
+    ['Ｐたん', 'P碳', '制作人'],
+    ['ふゆちゃん', '冬优（黛冬优子的昵称）', '黛 冬优子'],
+  ]
+  for (const [source, target, zh] of cases) {
+    const p = sysOnly([source])
+    check(`${source} 命中术语`, hasTermLine(p, source, target))
+    check(`${source} 注入 ${zh}`, hasProfileTag(p, zh))
+  }
+  check('八雲なみ 命中术语', hasTermLine(sysOnly(['八雲なみ']), '八雲なみ', '八云菜实'))
+  check('ツイスタ 命中术语', hasTermLine(sysOnly(['ツイスタ']), 'ツイスタ', 'Twesta'))
+
+  const promptSrc = read('src/utils/llmPrompt.js')
+  check('llmPrompt.js 不含正则后行断言（旧解析器兼容）', !/\(\?<[=!]/.test(promptSrc))
+  check('llmPrompt.js 使用函数匹配器拦叠词', promptSrc.includes('stripRepeatedChoco'))
+  check('术语长词优先：ちょこ先輩 排在 ちょこ 之前',
+    terms.findIndex(t => t.source === 'ちょこ先輩') < terms.findIndex(t => t.source === 'ちょこ'))
+}
+
 console.log('\n[模板与边界]')
 check('registry 为空 → 原样返回 base',
   prompt.buildSystemPrompt({ base, registry: [], terms: [], lines: ['はづき'], speakers: ['はづき'] }) === base)
