@@ -19,8 +19,7 @@ import {
 } from './cloud'
 import config, { saveConfig, setAllGMMenuCommand } from '../config'
 import { describeChain } from './chainSummary'
-import { normalizeAiHost, DEFAULT_AI_HOST } from './aiHost'
-import { resetAIStoryCache } from '../store/story'
+import { normalizeAiHost, DEFAULT_AI_HOST, notifyAiHostChange } from './aiHost'
 
 const html = `
   <style>
@@ -502,7 +501,7 @@ const applyAiHost = (raw) => {
   }
   config.ai_host = checked.value
   saveConfig()
-  resetAIStoryCache()
+  notifyAiHostChange(config.ai_host)
   $('sczh-ai-host').value = checked.value
   renderChain()
   showActiveResult({

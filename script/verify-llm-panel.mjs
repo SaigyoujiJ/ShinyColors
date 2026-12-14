@@ -29,7 +29,7 @@ for (const rel of ['aiHost.js', 'chainSummary.js']) {
   )
 }
 const { describeChain } = await import(pathToFileURL(path.join(fixture, 'chainSummary.js')).href)
-const { normalizeAiHost, DEFAULT_AI_HOST, isHttpHost } = await import(
+const { normalizeAiHost, DEFAULT_AI_HOST, isHttpHost, onAiHostChange, notifyAiHostChange } = await import(
   pathToFileURL(path.join(fixture, 'aiHost.js')).href
 )
 
@@ -77,6 +77,29 @@ check('ftp 协议被拒绝', normalizeAiHost('ftp://example.com').ok === false)
 check('含空白被拒绝', normalizeAiHost('https://exa mple.com').ok === false)
 check('isHttpHost 判定一致', isHttpHost('https://a.b') && !isHttpHost('a.b') && !isHttpHost(''))
 
+console.log('\n[ai_host 变更订阅]')
+{
+  let fired = []
+  const off1 = onAiHostChange((h) => fired.push(h))
+  const off2 = onAiHostChange(() => { throw new Error('listener boom') })
+  onAiHostChange('not-a-function')
+  notifyAiHostChange('https://a.example')
+  notifyAiHostChange('https://b.example')
+  check('注册的回调收到每次通知', fired.length === 2 && fired[1] === 'https://b.example', JSON.stringify(fired))
+  check('单个回调抛错不影响其他回调', fired.length === 2)
+  off1()
+  off2()
+  notifyAiHostChange('https://c.example')
+  check('退订后不再收到通知', fired.length === 2, JSON.stringify(fired))
+  let again = 0
+  const off3 = onAiHostChange(() => { again++ })
+  notifyAiHostChange('https://d.example')
+  off3()
+  check('重新注册可再次收到通知', again === 1)
+}
+check('store/story.js 在模块初始化时注册清缓存回调',
+  /onAiHostChange\(resetAIStoryCache\)/.test(read('src/store/story.js')))
+
 console.log('\n[面板结构静态校验]')
 const panel = read('src/utils/llmPanel.js')
 check('面板复用独立链路摘要模块', panel.includes("from './chainSummary'"))
@@ -95,7 +118,11 @@ check('链路摘要传入 aiHost', /aiHost: config\.ai_host/.test(panel))
 
 console.log('\n[ai_host 保存 / 重置行为]')
 check('保存时写回 config.ai_host', panel.includes('config.ai_host = checked.value'))
-check('保存时清空 AI 索引内存缓存', panel.includes('resetAIStoryCache()'))
+check('保存时持久化配置', panel.includes('saveConfig()'))
+check('保存时通过订阅通知清 AI 索引缓存', panel.includes('notifyAiHostChange('))
+check('面板不反向导入 store/story（断开启动环）',
+  !panel.includes("from '../store/story'") && !panel.includes('resetAIStoryCache'))
+check('保存时刷新链路条', panel.includes('renderChain()'))
 check('保存后提示清空本地译文缓存',
   panel.includes('AI 索引缓存已刷新') && panel.includes('清除本地译文缓存'))
 check('恢复默认使用 DEFAULT_AI_HOST', panel.includes('applyAiHost(DEFAULT_AI_HOST)'))
