@@ -60,7 +60,7 @@ export const IDOL_NAME_TABLE = UPSTREAM_IDOL_NAMES.concat(IDOL_NAME_PATCHES)
   .map(pair => ({ source: pair[0], target: pair[1] }))
 
 /**
- * 组合名术语表：统一使用官方原名，禁止随意意译为中文（避免歧义）。
+ * 组合名术语表：统一使用官方简体中文名或官方英文名，不要随意改写。
  * preserve: true 表示即使 source === target 也保留进术语段，明确告知模型原样保留。
  */
 export const UNIT_NAME_TERMS = [
@@ -69,8 +69,8 @@ export const UNIT_NAME_TERMS = [
   { source: 'illumination STARS', target: 'illumination STARS', preserve: true },
   { source: 'アンティーカ', target: "L'Antica" },
   { source: "L'Antica", target: "L'Antica", preserve: true },
-  { source: '放課後クライマックスガールズ', target: '放課後クライマックスガールズ', preserve: true },
-  { source: '放クラ', target: '放課後クライマックスガールズ' },
+  { source: '放課後クライマックスガールズ', target: '放学后Climax Girls' },
+  { source: '放クラ', target: '放学后Climax Girls' },
   { source: 'アルストロメリア', target: 'ALSTROEMERIA' },
   { source: 'アルスト', target: 'ALSTROEMERIA' },
   { source: 'ALSTROEMERIA', target: 'ALSTROEMERIA', preserve: true },
@@ -120,7 +120,8 @@ export const EXTRA_TERMS = [
   { source: 'いとちゃん', target: '小糸（福丸小糸的爱称）' },
   { source: 'ひななん', target: '雏菜（市川雏菜的爱称）' },
   { source: '八雲なみ', target: '八云菜实' },
-  { source: 'ツイスタ', target: 'Twesta' }
+  { source: 'ツイスタ', target: 'Twesta' },
+  { source: '夢咲きAfter school', target: '梦想盛开After school' }
 ]
 
 /** 「姓 名」派生出带空格全名 / 无空格全名 / 名 三种写法 */
