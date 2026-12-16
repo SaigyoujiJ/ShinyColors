@@ -185,8 +185,20 @@ check('术语段只含本批出现项',
   t2.includes('にちか → 日花') && !t2.includes('鈴木羽那 → 铃木羽那'))
 const tUnit1 = prompt.renderTermsSection(terms, ['放課後クライマックスガールズです！'])
 const tUnit2 = prompt.renderTermsSection(terms, ['アンティーカとStraylightのライブ'])
-check('组合名原样保留项按批注入（放課後クライマックスガールズ）',
-  tUnit1.includes('放課後クライマックスガールズ → 放課後クライマックスガールズ') && !tUnit1.includes("L'Antica"))
+check('组合名使用简体中文名（放課後クライマックスガールズ）',
+  tUnit1.includes('放課後クライマックスガールズ → 放学后Climax Girls') && !tUnit1.includes("L'Antica"))
+const tUnitShort = prompt.renderTermsSection(terms, ['放クラの新曲'])
+check('放クラ 也注入简体中文组合名',
+  tUnitShort.includes('放クラ → 放学后Climax Girls') && !tUnitShort.includes('放課後クライマックスガールズ →'))
+const tUnitCommon = prompt.renderTermsSection(terms, ['放課後の教室'])
+check('防误伤：普通词 放課後 不注入组合名', !tUnitCommon.includes('放学后Climax Girls'))
+const tSong = prompt.renderTermsSection(terms, ['ちょー『夢咲きAfter school』！'])
+check('歌名注入简体中文名（夢咲きAfter school）',
+  tSong.includes('夢咲きAfter school → 梦想盛开After school'))
+check('SYSTEM_PROMPT 要求全部简体并禁止繁体/异体字/假名',
+  base.includes('全部使用简体中文，禁止繁体字、异体字和日文假名'))
+check('SYSTEM_PROMPT 规定句尾ー→～',
+  base.includes('原文句尾的「ー」用「～」表达，不要保留'))
 check('片假名与英文组合名按批注入且不误注入其他组合',
   tUnit2.includes("アンティーカ → L'Antica") && tUnit2.includes('Straylight → Straylight') && !tUnit2.includes('CoMETIK'))
 const tSeason = prompt.renderTermsSection(terms, ['今シーズンのライブが楽しみ。'])
