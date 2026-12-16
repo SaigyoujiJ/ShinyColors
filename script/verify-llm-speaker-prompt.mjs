@@ -186,12 +186,12 @@ check('术语段只含本批出现项',
 const tUnit1 = prompt.renderTermsSection(terms, ['放課後クライマックスガールズです！'])
 const tUnit2 = prompt.renderTermsSection(terms, ['アンティーカとStraylightのライブ'])
 check('组合名使用简体中文名（放課後クライマックスガールズ）',
-  tUnit1.includes('放課後クライマックスガールズ → 放学后Climax Girls') && !tUnit1.includes("L'Antica"))
+  tUnit1.includes('放課後クライマックスガールズ → 放课后Climax Girls') && !tUnit1.includes("L'Antica"))
 const tUnitShort = prompt.renderTermsSection(terms, ['放クラの新曲'])
 check('放クラ 也注入简体中文组合名',
-  tUnitShort.includes('放クラ → 放学后Climax Girls') && !tUnitShort.includes('放課後クライマックスガールズ →'))
+  tUnitShort.includes('放クラ → 放课后Climax Girls') && !tUnitShort.includes('放課後クライマックスガールズ →'))
 const tUnitCommon = prompt.renderTermsSection(terms, ['放課後の教室'])
-check('防误伤：普通词 放課後 不注入组合名', !tUnitCommon.includes('放学后Climax Girls'))
+check('防误伤：普通词 放課後 不注入组合名', !tUnitCommon.includes('放课后Climax Girls'))
 const tSong = prompt.renderTermsSection(terms, ['ちょー『夢咲きAfter school』！'])
 check('歌名注入简体中文名（夢咲きAfter school）',
   tSong.includes('夢咲きAfter school → 梦想盛开After school'))
