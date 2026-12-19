@@ -173,6 +173,40 @@ console.log('\n[官方派对活动术语]')
   }
 }
 
+console.log('\n[纯片假名词条边界]')
+{
+  const m = prompt.matchKatakanaBoundary('ルカ')
+  check('ルカ 边界：斑鳩ルカ / ルカちゃん / ルカさん命中',
+    m('斑鳩ルカ') && m('ルカちゃん') && m('ルカさん'))
+  check('ルカ 边界：イルカ / ウェルカムデザート不命中',
+    !m('イルカ') && !m('ウェルカムデザート'))
+  for (const line of ['ウェルカムデザート', 'イルカ', 'イルミネーション', 'シーズン']) {
+    const n = sysOnly([line])
+    check(`防误伤：${line} 不命中 ルカ / イルミネ / シーズ`,
+      !n.includes('- ルカ →') && !n.includes('- イルミネ →') && !n.includes('SHHis'))
+  }
+  for (const [line, source, target] of [
+    ['斑鳩ルカ', '斑鳩ルカ', '斑鸠路加'],
+    ['ルカちゃん', 'ルカ', '路加'],
+    ['ルカさん', 'ルカ', '路加'],
+    ['イルミネの曲', 'イルミネ', 'illumination STARS'],
+    ['放クラ', '放クラ', '放课后Climax Girls'],
+  ]) {
+    check(`${line} 仍命中 ${source}`, hasTermLine(sysOnly([line]), source, target))
+  }
+  for (const [source, target] of [
+    ['イルミネーションスターズ', 'illumination STARS'],
+    ['アルストロメリア', 'ALSTROEMERIA'],
+    ['ストレイライト', 'Straylight'],
+    ['スプリングパーティー', '春季派对'],
+    ['サマーパーティー', '夏日派对'],
+  ]) {
+    const n = sysOnly([source])
+    check(`${source} 长词完整命中`, hasTermLine(n, source, target))
+    check(`${source} 不再拆出短词 イルミネ`, !n.includes('- イルミネ →'))
+  }
+}
+
 console.log('\n[模板与边界]')
 check('registry 为空 → 原样返回 base',
   prompt.buildSystemPrompt({ base, registry: [], terms: [], lines: ['はづき'], speakers: ['はづき'] }) === base)

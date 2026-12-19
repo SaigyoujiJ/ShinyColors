@@ -17,6 +17,7 @@
 const MIN_ALIAS_LENGTH = 2
 const MAX_TERM_ITEMS = 40
 const MAX_SPEAKER_ITEMS = 12
+const KATAKANA_BOUNDARY_RE = /[ァ-ヶー]/
 
 const str = (v) => (v == null ? '' : String(v)).trim()
 
@@ -302,6 +303,27 @@ export const buildSpeakerRegistry = (idolNameMap) => {
   return registry
 }
 
+/**
+ * 纯片假名词条的边界匹配器：避免短词在更长外来词中误命中。
+ * 逐次扫描 source 的出现位置，只有前后字符都不是片假名（含长音符）时才命中。
+ * 不使用后行断言，兼容旧构建链与旧浏览器。
+ */
+export const matchKatakanaBoundary = (source) => {
+  const needle = str(source)
+  if (!needle) return () => false
+  return (text) => {
+    const haystack = String(text == null ? '' : text)
+    let at = haystack.indexOf(needle)
+    while (at !== -1) {
+      const before = at > 0 ? haystack[at - 1] : ''
+      const after = at + needle.length < haystack.length ? haystack[at + needle.length] : ''
+      if (!KATAKANA_BOUNDARY_RE.test(before) && !KATAKANA_BOUNDARY_RE.test(after)) return true
+      at = haystack.indexOf(needle, at + 1)
+    }
+    return false
+  }
+}
+
 /** 术语对照表：内置名表 + 组合名表 + 远端名表，去重后供按批筛选 */
 export const buildTermEntries = (idolNameMap) => {
   const map = new Map()
@@ -309,6 +331,7 @@ export const buildTermEntries = (idolNameMap) => {
     const s = str(source)
     const t = str(target)
     if (!s || !t || (!preserve && s === t) || s.length < MIN_ALIAS_LENGTH) return
+    if (!match && /^[ァ-ヶー]+$/.test(s)) match = matchKatakanaBoundary(s)
     if (!map.has(s)) map.set(s, { source: s, target: t, preserve: !!preserve, match })
   }
   IDOL_NAME_TABLE.forEach(entry => {
