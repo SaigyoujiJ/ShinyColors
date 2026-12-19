@@ -153,6 +153,26 @@ const hasProfileTag = (text, zh) => text.includes(`- ${zh}：`)
     terms.findIndex(t => t.source === 'ちょこ先輩') < terms.findIndex(t => t.source === 'ちょこ'))
 }
 
+console.log('\n[官方派对活动术语]')
+{
+  const partyCases = [
+    ['スプパ', '春季派对'],
+    ['スプリングパーティー', '春季派对'],
+    ['サマパ', '夏日派对'],
+    ['サマーパーティー', '夏日派对'],
+  ]
+  for (const [source, target] of partyCases) {
+    check(`${source} 命中派对术语`, hasTermLine(sysOnly([source]), source, target))
+    check(`${source} 术语条目唯一`,
+      prompt.EXTRA_TERMS.filter(t => t.source === source).length === 1)
+  }
+  for (const line of ['スプリング', 'スプリングコート', 'サマー', 'サマータイム', 'パーティー']) {
+    const n = sysOnly([line])
+    check(`防误伤：${line} 不命中派对术语`,
+      !n.includes('春季派对') && !n.includes('夏日派对'))
+  }
+}
+
 console.log('\n[模板与边界]')
 check('registry 为空 → 原样返回 base',
   prompt.buildSystemPrompt({ base, registry: [], terms: [], lines: ['はづき'], speakers: ['はづき'] }) === base)
