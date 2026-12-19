@@ -121,7 +121,12 @@ export const EXTRA_TERMS = [
   { source: 'ひななん', target: '雏菜（市川雏菜的爱称）' },
   { source: '八雲なみ', target: '八云菜实' },
   { source: 'ツイスタ', target: 'Twesta' },
-  { source: '夢咲きAfter school', target: '梦想盛开After school' }
+  { source: '夢咲きAfter school', target: '梦想盛开After school' },
+  // 官方派对活动简称 / 全称
+  { source: 'スプパ', target: '春季派对' },
+  { source: 'スプリングパーティー', target: '春季派对' },
+  { source: 'サマパ', target: '夏日派对' },
+  { source: 'サマーパーティー', target: '夏日派对' }
 ]
 
 /** 「姓 名」派生出带空格全名 / 无空格全名 / 名 三种写法 */
